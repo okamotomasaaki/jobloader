@@ -424,7 +424,7 @@ function renderJobs(): void {
       el(
         'p',
         'mt-2 text-sm text-slate-400 max-w-xl mx-auto leading-relaxed',
-        'アクセス制限（403/WAF等）により自動取得できないサイトの場合は、上部の登録URL一覧から直接サイトを開いて確認するか、「手動案件を登録」ボタンから案件情報・JSONを取り込んで一覧管理できます。また、RSS / JSON API / 公開HTMLのURLを追加すると自動で一覧取得されます。'
+        '表示条件に一致する案件が見つかりませんでした。「最新データを取得」を押して再読み込みするか、取得元URL（data/sources.json）の設定をご確認ください。'
       )
     );
     container.appendChild(empty);
