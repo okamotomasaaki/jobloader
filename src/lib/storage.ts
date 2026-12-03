@@ -1,11 +1,27 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { JobItem, JobSource } from './types';
 
+// ローカル実行時のデータ保存先（読み取り元としても使用）
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SOURCES_FILE = path.join(DATA_DIR, 'sources.json');
 const MANUAL_JOBS_FILE = path.join(DATA_DIR, 'manual-jobs.json');
+
+// Vercel等のサーバーレス環境向け一時保存先（/tmp 配下）
+const RUNTIME_DATA_DIR = path.join(os.tmpdir(), 'jobloader-data');
+const RUNTIME_SOURCES_FILE = path.join(RUNTIME_DATA_DIR, 'sources.json');
+const RUNTIME_MANUAL_JOBS_FILE = path.join(RUNTIME_DATA_DIR, 'manual-jobs.json');
+
+function isReadOnlyRuntime(): boolean {
+  return Boolean(process.env.VERCEL);
+}
+
+function isReadOnlyFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EROFS' || code === 'EACCES' || code === 'EPERM';
+}
 
 const DEFAULT_SOURCES: JobSource[] = [
   {
@@ -51,8 +67,45 @@ const DEFAULT_SOURCES: JobSource[] = [
   },
 ];
 
-async function ensureDataDir(): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+async function ensureDir(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true });
+}
+
+async function readJsonArray<T>(filePath: string): Promise<T[] | null> {
+  try {
+    const raw = await fs.readFile(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed as T[];
+    }
+  } catch {
+    // ファイル未存在・パース不可時はフォールバック
+  }
+  return null;
+}
+
+async function writeJsonWithFallback(
+  localPath: string,
+  runtimePath: string,
+  payload: unknown
+): Promise<void> {
+  const json = JSON.stringify(payload, null, 2);
+  if (isReadOnlyRuntime()) {
+    await ensureDir(RUNTIME_DATA_DIR);
+    await fs.writeFile(runtimePath, json, 'utf-8');
+    return;
+  }
+
+  try {
+    await ensureDir(DATA_DIR);
+    await fs.writeFile(localPath, json, 'utf-8');
+  } catch (error) {
+    if (!isReadOnlyFsError(error)) {
+      throw error;
+    }
+    await ensureDir(RUNTIME_DATA_DIR);
+    await fs.writeFile(runtimePath, json, 'utf-8');
+  }
 }
 
 /**
@@ -90,24 +143,26 @@ export function validateExternalUrl(rawUrl: string): { valid: boolean; normalize
 }
 
 export async function readSources(): Promise<JobSource[]> {
-  await ensureDataDir();
-  try {
-    const raw = await fs.readFile(SOURCES_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed as JobSource[];
-    }
-  } catch {
-    // 初回アクセス時はデフォルト設定を生成して保存
-    await writeSources(DEFAULT_SOURCES);
-    return [...DEFAULT_SOURCES];
+  if (isReadOnlyRuntime()) {
+    const runtime = await readJsonArray<JobSource>(RUNTIME_SOURCES_FILE);
+    if (runtime) return runtime;
   }
-  return [...DEFAULT_SOURCES];
+
+  const bundled = await readJsonArray<JobSource>(SOURCES_FILE);
+  if (bundled) return bundled;
+
+  // 初回アクセス時はデフォルト設定を返却（書き込み可能環境では初期ファイルを作成）
+  const fallback = [...DEFAULT_SOURCES];
+  try {
+    await writeSources(fallback);
+  } catch {
+    // 読み取り専用環境でもデフォルト設定で動作継続する
+  }
+  return fallback;
 }
 
 export async function writeSources(sources: JobSource[]): Promise<void> {
-  await ensureDataDir();
-  await fs.writeFile(SOURCES_FILE, JSON.stringify(sources, null, 2), 'utf-8');
+  await writeJsonWithFallback(SOURCES_FILE, RUNTIME_SOURCES_FILE, sources);
 }
 
 export async function addSource(
@@ -152,22 +207,24 @@ export async function deleteSource(id: string): Promise<boolean> {
 }
 
 export async function readManualJobs(): Promise<JobItem[]> {
-  await ensureDataDir();
+  if (isReadOnlyRuntime()) {
+    const runtime = await readJsonArray<JobItem>(RUNTIME_MANUAL_JOBS_FILE);
+    if (runtime) return runtime;
+  }
+
+  const bundled = await readJsonArray<JobItem>(MANUAL_JOBS_FILE);
+  if (bundled) return bundled;
+
   try {
-    const raw = await fs.readFile(MANUAL_JOBS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed as JobItem[];
-    }
-  } catch {
     await writeManualJobs([]);
+  } catch {
+    // 読み取り専用環境でも空配列で動作継続する
   }
   return [];
 }
 
 export async function writeManualJobs(jobs: JobItem[]): Promise<void> {
-  await ensureDataDir();
-  await fs.writeFile(MANUAL_JOBS_FILE, JSON.stringify(jobs, null, 2), 'utf-8');
+  await writeJsonWithFallback(MANUAL_JOBS_FILE, RUNTIME_MANUAL_JOBS_FILE, jobs);
 }
 
 export async function addManualJobs(

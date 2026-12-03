@@ -21,7 +21,7 @@
 
 ## 技術スタック
 
-- **フレームワーク**: Astro 5 (`output: 'server'`, `@astrojs/node`)
+- **フレームワーク**: Astro 5 (`output: 'server'`, `@astrojs/vercel`)
 - **言語**: TypeScript
 - **スタイリング**: Tailwind CSS v4 (`@tailwindcss/vite`)
 - **パーサー**: Cheerio (HTML / XML)
@@ -41,10 +41,12 @@ npm run dev
 ## コマンド一覧
 
 - `npm run dev`: 開発サーバーを起動
-- `npm run build`: 本番用ビルド (`dist/`)
-- `npm run start`: ビルド済みサーバーを起動
+- `npm run build`: Vercel 向け本番ビルド (`.vercel/output/`)
+- `npm run preview`: ビルド結果のプレビュー
 - `npm run check`: Astro / TypeScript 型チェック
 - `npm test`: パーサー・アダプターのユニットテストを実行
+
+> **Vercel 環境でのデータ保存について**: 初期の取得元URL（`data/sources.json`）はビルド時に同梱されます。Vercel サーバーレス環境ではプロジェクト配下が読み取り専用のため、画面からの追加・変更は `/tmp` に一時保存されます（恒久的に追加したい場合は `data/sources.json` を編集して再デプロイしてください）。
 
 ## 取得元URLの追加方法
 
