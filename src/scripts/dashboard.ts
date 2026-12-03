@@ -1,4 +1,12 @@
 import type { JobItem, JobSource, JobsApiResponse, SourceFetchResult, SourceType } from '@/lib/types';
+import {
+  SORT_OPTIONS,
+  isFrontendFocused,
+  isFullRemote,
+  sortJobs,
+  type SortDirection,
+  type SortKey,
+} from '@/lib/sortJobs';
 
 interface DashboardState {
   sources: JobSource[];
@@ -9,6 +17,8 @@ interface DashboardState {
   keyword: string;
   selectedSourceId: string;
   selectedTag: string;
+  sortKey: SortKey;
+  sortDirection: SortDirection;
   fetchedAt: string | null;
 }
 
@@ -21,6 +31,8 @@ const state: DashboardState = {
   keyword: '',
   selectedSourceId: 'all',
   selectedTag: '',
+  sortKey: 'registered',
+  sortDirection: 'desc',
   fetchedAt: null,
 };
 
@@ -350,9 +362,30 @@ function createCompensationBadge(compensation: string): HTMLSpanElement {
   return badge;
 }
 
+function renderSortControls(): void {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('#sort-buttons [data-sort-key]');
+  for (const btn of buttons) {
+    const key = btn.dataset.sortKey as SortKey | undefined;
+    const active = key === state.sortKey;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.className = active
+      ? 'sort-pill rounded-xl border border-indigo-400 bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition cursor-pointer'
+      : 'sort-pill rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white cursor-pointer';
+  }
+
+  const dirBtn = document.getElementById('btn-sort-direction');
+  const meta = SORT_OPTIONS.find((opt) => opt.key === state.sortKey);
+  if (dirBtn && meta) {
+    const arrow = state.sortDirection === 'desc' ? '↓' : '↑';
+    const label = state.sortDirection === 'desc' ? meta.descLabel : meta.ascLabel;
+    dirBtn.textContent = `${arrow} ${label}`;
+  }
+}
+
 function renderJobs(): void {
   const container = document.getElementById('jobs-grid');
   const countLabel = document.getElementById('filtered-count');
+  const visibleCountLabel = document.getElementById('visible-jobs-count');
   if (!container) return;
   container.innerHTML = '';
 
@@ -362,12 +395,23 @@ function renderJobs(): void {
       container.appendChild(skel);
     }
     if (countLabel) countLabel.textContent = '取得中...';
+    if (visibleCountLabel) visibleCountLabel.textContent = '取得中...';
     return;
   }
 
-  const filtered = getFilteredItems();
+  const filtered = sortJobs(getFilteredItems(), {
+    key: state.sortKey,
+    direction: state.sortDirection,
+  });
+  const countText = `${filtered.length} 件表示（全 ${state.items.length} 件）`;
   if (countLabel) {
-    countLabel.textContent = `${filtered.length} 件表示（全 ${state.items.length} 件）`;
+    countLabel.textContent = countText;
+  }
+  if (visibleCountLabel) {
+    visibleCountLabel.textContent =
+      filtered.length === state.items.length
+        ? `${filtered.length} 件`
+        : countText;
   }
 
   if (filtered.length === 0) {
@@ -427,6 +471,24 @@ function renderJobs(): void {
           'span',
           'inline-flex items-center rounded-md bg-sky-500/15 border border-sky-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-sky-300',
           '手動登録'
+        )
+      );
+    }
+    if (isFrontendFocused(item)) {
+      badgeWrap.appendChild(
+        el(
+          'span',
+          'inline-flex items-center rounded-md bg-violet-500/15 border border-violet-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-violet-300',
+          'FE寄り'
+        )
+      );
+    }
+    if (isFullRemote(item)) {
+      badgeWrap.appendChild(
+        el(
+          'span',
+          'inline-flex items-center rounded-md bg-teal-500/15 border border-teal-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-teal-300',
+          '完全フルリモート'
         )
       );
     }
@@ -691,6 +753,30 @@ function init(): void {
     state.selectedSourceId = (e.currentTarget as HTMLSelectElement).value;
     renderJobs();
   });
+
+  document.getElementById('sort-buttons')?.addEventListener('click', (e) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-sort-key]');
+    const nextKey = target?.dataset.sortKey as SortKey | undefined;
+    if (!nextKey) return;
+
+    if (state.sortKey === nextKey) {
+      state.sortDirection = state.sortDirection === 'desc' ? 'asc' : 'desc';
+    } else {
+      const meta = SORT_OPTIONS.find((opt) => opt.key === nextKey);
+      state.sortKey = nextKey;
+      state.sortDirection = meta?.defaultDirection ?? 'desc';
+    }
+    renderSortControls();
+    renderJobs();
+  });
+
+  document.getElementById('btn-sort-direction')?.addEventListener('click', () => {
+    state.sortDirection = state.sortDirection === 'desc' ? 'asc' : 'desc';
+    renderSortControls();
+    renderJobs();
+  });
+
+  renderSortControls();
 
   const modal = document.getElementById('import-modal');
   document.getElementById('btn-open-import')?.addEventListener('click', () => {

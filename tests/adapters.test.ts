@@ -5,7 +5,13 @@ import { parseJsonJobs, parseJsonPage } from '../src/lib/adapters/jsonAdapter';
 import { parseHtmlJobs, parseHtmlPage } from '../src/lib/adapters/htmlAdapter';
 import { fetchSourceJobs } from '../src/lib/adapters/index';
 import { validateExternalUrl } from '../src/lib/storage';
-import type { JobSource } from '../src/lib/types';
+import {
+  getFrontendScore,
+  getFullRemoteLevel,
+  parseCompensationYen,
+  sortJobs,
+} from '../src/lib/sortJobs';
+import type { JobItem, JobSource } from '../src/lib/types';
 
 const mockSource: JobSource = {
   id: 'test-src',
@@ -185,4 +191,80 @@ test('fetchSourceJobs は page=2 指定時でも全ページ自動取得で page
   assert.equal(result.totalCount, 3);
   assert.equal(result.items.length, 3);
   assert.equal(result.hasMorePages, false);
+});
+
+test('parseCompensationYen は万円表記・円表記・レンジ表記を円単位に正規化する', () => {
+  assert.equal(parseCompensationYen('〜750,000円／月'), 750_000);
+  assert.equal(parseCompensationYen('80〜100万円/月'), 1_000_000);
+  assert.equal(parseCompensationYen('月額 85.5万円'), 855_000);
+  assert.equal(parseCompensationYen('応相談'), null);
+});
+
+test('sortJobs は金額順・登録順・媒体順・フロントエンド寄り・完全フルリモートで正しく並び替える', () => {
+  const sampleJobs: JobItem[] = [
+    {
+      id: 'job-be',
+      sourceId: 'src-b',
+      sourceName: 'Midworks',
+      title: 'Java / Spring バックエンド開発',
+      url: 'https://example.com/1',
+      compensation: '70〜90万円/月',
+      workStyle: '一部リモート / 週2出社',
+      tags: ['Java', 'Spring', '一部出社'],
+      publishedAt: '2026-12-01T09:00:00Z',
+    },
+    {
+      id: 'job-fe',
+      sourceId: 'src-a',
+      sourceName: 'レバテックフリーランス',
+      title: '【TypeScript/Next.js】フロントエンド開発',
+      url: 'https://example.com/2',
+      compensation: '〜750,000円／月',
+      workStyle: 'フルリモート',
+      tags: ['React', 'Next.js', 'TypeScript', 'フルリモート'],
+      description: '完全フルリモート（出社なし）でReact/Next.jsのUI実装を担当',
+      publishedAt: '2026-12-03T09:00:00Z',
+    },
+    {
+      id: 'job-noprice',
+      sourceId: 'src-c',
+      sourceName: 'Findy Freelance',
+      title: 'インフラ SRE / Kubernetes 運用',
+      url: 'https://example.com/3',
+      compensation: '応相談',
+      workStyle: '客先常駐',
+      tags: ['AWS', 'Kubernetes'],
+      publishedAt: '2026-12-02T09:00:00Z',
+    },
+  ];
+
+  // 1. 金額順（高い順・金額不明は常に末尾）
+  const byPriceDesc = sortJobs(sampleJobs, { key: 'price', direction: 'desc' });
+  assert.deepEqual(byPriceDesc.map((j) => j.id), ['job-be', 'job-fe', 'job-noprice']);
+
+  const byPriceAsc = sortJobs(sampleJobs, { key: 'price', direction: 'asc' });
+  assert.deepEqual(byPriceAsc.map((j) => j.id), ['job-fe', 'job-be', 'job-noprice']);
+
+  // 2. 登録順（新しい順 / 古い順）
+  const byRegDesc = sortJobs(sampleJobs, { key: 'registered', direction: 'desc' });
+  assert.deepEqual(byRegDesc.map((j) => j.id), ['job-fe', 'job-noprice', 'job-be']);
+
+  const byRegAsc = sortJobs(sampleJobs, { key: 'registered', direction: 'asc' });
+  assert.deepEqual(byRegAsc.map((j) => j.id), ['job-be', 'job-noprice', 'job-fe']);
+
+  // 3. 媒体順（昇順）
+  const bySourceAsc = sortJobs(sampleJobs, { key: 'source', direction: 'asc' });
+  assert.deepEqual(bySourceAsc.map((j) => j.id), ['job-noprice', 'job-be', 'job-fe']);
+
+  // 4. フロントエンド寄り
+  assert.ok(getFrontendScore(sampleJobs[1]) > getFrontendScore(sampleJobs[0]));
+  const byFrontend = sortJobs(sampleJobs, { key: 'frontend', direction: 'desc' });
+  assert.equal(byFrontend[0].id, 'job-fe');
+
+  // 5. 完全フルリモート（3: 完全フルリモート > 2: 一部リモート > 0: 客先常駐）
+  assert.equal(getFullRemoteLevel(sampleJobs[1]), 3);
+  assert.equal(getFullRemoteLevel(sampleJobs[0]), 2);
+  assert.equal(getFullRemoteLevel(sampleJobs[2]), 0);
+  const byFullRemote = sortJobs(sampleJobs, { key: 'fullRemote', direction: 'desc' });
+  assert.deepEqual(byFullRemote.map((j) => j.id), ['job-fe', 'job-be', 'job-noprice']);
 });

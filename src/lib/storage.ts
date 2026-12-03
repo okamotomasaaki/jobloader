@@ -25,15 +25,23 @@ function isReadOnlyFsError(error: unknown): boolean {
 
 const DEFAULT_SOURCES: JobSource[] = [
   {
-    id: 'findy-freelance-default',
-    name: 'Findy Freelance（条件指定: 言語1/33・フルリモート・週4〜5）',
-    url: 'https://freelance.findy-code.io/works?development_language_id=1&development_language_id=33&remote_work_type=4&working_day=5&working_day=4&page=2',
-    type: 'auto',
+    id: 'levtech-fe-fullremote',
+    name: 'レバテックフリーランス（フロントエンド / JS・TS / フルリモート）',
+    url: 'https://freelance.levtech.jp/project/search/?order=3&remote[]=1&sala=7&occ[]=6&skill[]=4&skill[]=42&skill[]=39&skill[]=38&skill[]=50&skill[]=15&skill[]=58',
+    type: 'html',
     enabled: true,
     fetchAllPages: true,
-    maxPages: 20,
-    note: '初期登録URL（WAFにより自動取得がブロックされる場合は外部リンクから確認・手動インポート可能）',
-    createdAt: '2026-12-02T00:00:00.000Z',
+    maxPages: 10,
+    selectorConfig: {
+      item: 'article.projectCard',
+      title: '.nameGroup .name',
+      link: 'a[href*="/project/detail/"]',
+      price: '.summaryList .item:first-child .summaryText',
+      tags: '.featureList .featureLabel',
+      description: '.tableGroup',
+    },
+    note: 'フロントエンドエンジニア・JavaScript/TypeScript/HTML/CSS・フルリモート条件（1ページ40件・ページ巡回対応）',
+    createdAt: '2026-12-03T13:35:00.000Z',
   },
   {
     id: 'findy-freelance-jobtype1',
