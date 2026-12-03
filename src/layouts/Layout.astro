@@ -6,6 +6,8 @@ interface Props {
 }
 
 const { title = 'JobLoader - 複数URL対応 仕事一覧ビューア' } = Astro.props;
+const siteOrigin = Astro.site ?? new URL('https://jobloaderz.vercel.app/');
+const canonicalUrl = new URL(Astro.url.pathname, siteOrigin).toString();
 ---
 
 <!doctype html>
@@ -14,6 +16,10 @@ const { title = 'JobLoader - 複数URL対応 仕事一覧ビューア' } = Astro
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:url" content={canonicalUrl} />
   </head>
   <body class="min-h-screen bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30">
     <slot />

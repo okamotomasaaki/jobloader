@@ -2,6 +2,10 @@
 
 複数のURLから仕事・案件一覧を一元取得・管理するための **Astro 5 (SSR) + TypeScript + Tailwind CSS v4** アプリケーションです。
 
+## 公開URL
+
+- https://jobloaderz.vercel.app/
+
 ## 主な機能
 
 - **複数URLの動的管理**: 画面上の「取得元URLを追加」フォーム、または `data/sources.json` から取得元URLをいつでも追加・有効/無効切替・削除できます。
