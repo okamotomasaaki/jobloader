@@ -1,0 +1,43 @@
+[
+  {
+    "id": "findy-freelance-default",
+    "name": "Findy Freelance（条件指定: 言語1/33・フルリモート・週4〜5）",
+    "url": "https://freelance.findy-code.io/works?development_language_id=1&development_language_id=33&remote_work_type=4&working_day=5&working_day=4&page=2",
+    "type": "auto",
+    "enabled": true,
+    "fetchAllPages": true,
+    "maxPages": 20,
+    "note": "初期登録URL（WAFにより自動取得がブロックされる場合は外部リンクから確認・手動インポート可能）",
+    "createdAt": "2026-12-02T00:00:00.000Z"
+  },
+  {
+    "id": "findy-freelance-jobtype1",
+    "name": "Findy Freelance（条件指定: 職種1・言語33/1・フルリモート）",
+    "url": "https://freelance.findy-code.io/works?job_type_id=1&development_language_id=33&development_language_id=1&page=1&remote_work_type=4",
+    "type": "auto",
+    "enabled": true,
+    "fetchAllPages": true,
+    "maxPages": 20,
+    "note": "追加登録URL（WAFにより自動取得がブロックされる場合は外部リンクから確認・手動インポート可能）",
+    "createdAt": "2026-12-02T04:28:00.000Z"
+  },
+  {
+    "id": "midworks-fe-fullremote",
+    "name": "Midworks（フロントエンド / JS・TS / フルリモート）",
+    "url": "https://mid-works.com/projects?occupations%5B%5D=2&skills%5B%5D=82&skills%5B%5D=94&work_styles%5B%5D=3",
+    "type": "html",
+    "enabled": true,
+    "fetchAllPages": true,
+    "maxPages": 30,
+    "selectorConfig": {
+      "item": ".p-jobSummaryBoard",
+      "title": ".p-jobSummaryBoard__title a",
+      "link": ".p-jobSummaryBoard__title a",
+      "price": ".p-jobSummaryBoard__salary",
+      "tags": ".-workplace__list__dev li, .p-jobSummaryBoard__hotTagList li",
+      "description": ".p-jobSummaryBoard__descriptionList"
+    },
+    "note": "フロントエンドエンジニア・JavaScript/TypeScript・フルリモート条件（1ページ25件・全ページ巡回対応）",
+    "createdAt": "2026-12-02T06:45:00.000Z"
+  }
+]

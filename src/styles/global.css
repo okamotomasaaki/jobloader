@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    font-size: 16px;
+  }
+
+  /* PC版（768px以上）: 1440px幅を基準（1rem=16px）に画面幅へ比例スケーリング */
+  @media (min-width: 768px) {
+    html {
+      font-size: clamp(11px, calc(100vw * 16 / 1440), 24px);
+    }
+  }
+
+  body {
+    font-family: "Inter", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, sans-serif;
+    overflow-x: hidden;
+  }
+}

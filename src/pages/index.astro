@@ -1,0 +1,268 @@
+---
+import Layout from '@/layouts/Layout.astro';
+---
+
+<Layout title="JobLoader | 仕事一覧アグリゲーター">
+  <div class="mx-auto w-full max-w-[84rem] px-4 py-8 sm:px-6 lg:px-8">
+    <!-- ヘッダー -->
+    <header class="flex flex-col gap-4 border-b border-slate-800 pb-6 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-sm font-bold text-white shadow-lg shadow-indigo-500/20">
+            JL
+          </span>
+          <h1 class="text-2xl font-bold tracking-tight text-white">JobLoader</h1>
+          <span class="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
+            Astro 5 SSR
+          </span>
+        </div>
+        <p class="mt-1.5 text-sm text-slate-400">
+          複数のURLから仕事一覧を一元取得・管理するダッシュボード（URLの随時追加・RSS / JSON / HTML / 手動インポート対応）
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <span id="last-updated" class="text-xs text-slate-500"></span>
+        <button
+          id="btn-open-import"
+          type="button"
+          class="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 cursor-pointer"
+        >
+          ＋ 手動案件を登録
+        </button>
+        <button
+          id="btn-refresh"
+          type="button"
+          class="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500 cursor-pointer"
+        >
+          ↻ 最新データを取得
+        </button>
+      </div>
+    </header>
+
+    <!-- サマリー（非表示） -->
+    <section hidden class="hidden! mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+        <p class="text-xs text-slate-400">登録URL数</p>
+        <p id="stat-sources" class="mt-1 text-2xl font-bold text-white">-</p>
+      </div>
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+        <p class="text-xs text-slate-400">取得案件数 / 全件数</p>
+        <p id="stat-jobs" class="mt-1 text-2xl font-bold text-indigo-400">-</p>
+      </div>
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+        <p class="text-xs text-slate-400">正常取得 / 手動管理</p>
+        <p id="stat-ok" class="mt-1 text-2xl font-bold text-emerald-400">-</p>
+      </div>
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+        <p class="text-xs text-slate-400">アクセス制限 / エラー</p>
+        <p id="stat-blocked" class="mt-1 text-2xl font-bold text-amber-400">-</p>
+      </div>
+    </section>
+
+    <!-- 取得元URL管理セクション（非表示） -->
+    <section hidden class="hidden! mt-8 grid gap-6 lg:grid-cols-12">
+      <!-- 登録済みURL一覧 -->
+      <div class="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/40 p-5">
+        <div class="mb-4 flex items-center justify-between">
+          <h2 class="text-sm font-bold text-slate-100">登録済みURL一覧</h2>
+          <span class="text-xs text-slate-500">保存先: data/sources.json</span>
+        </div>
+        <div id="sources-list" class="flex flex-col gap-3">
+          <p class="text-sm text-slate-400">読み込み中...</p>
+        </div>
+      </div>
+
+      <!-- URL追加フォーム -->
+      <div class="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/40 p-5">
+        <h2 class="mb-4 text-sm font-bold text-slate-100">取得元URLを追加</h2>
+        <form id="add-source-form" class="flex flex-col gap-3">
+          <div>
+            <label for="src-name" class="block text-xs font-medium text-slate-300 mb-1">表示名</label>
+            <input
+              id="src-name"
+              name="name"
+              type="text"
+              placeholder="例: 〇〇案件一覧 (TypeScript / リモート)"
+              class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label for="src-url" class="block text-xs font-medium text-slate-300 mb-1">URL <span class="text-rose-400">*</span></label>
+            <input
+              id="src-url"
+              name="url"
+              type="url"
+              required
+              placeholder="https://example.com/jobs or RSS / JSON URL"
+              class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label for="src-type" class="block text-xs font-medium text-slate-300 mb-1">取得方式</label>
+            <select
+              id="src-type"
+              name="type"
+              class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="auto">自動判定（JSON / RSS / HTML）</option>
+              <option value="rss">RSS / Atom フィード</option>
+              <option value="json">JSON API</option>
+              <option value="html">HTML ページ</option>
+              <option value="manual">手動管理（ブックマークのみ）</option>
+            </select>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2.5">
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                name="fetchAllPages"
+                type="checkbox"
+                checked
+                class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
+              />
+              全ページ自動取得（ページネーション巡回）
+            </label>
+            <label class="flex items-center gap-1.5 text-xs text-slate-400">
+              <span>最大</span>
+              <input
+                name="maxPages"
+                type="number"
+                min="1"
+                max="50"
+                value="20"
+                class="w-16 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 text-right"
+              />
+              <span>ページ</span>
+            </label>
+          </div>
+
+          <details class="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <summary class="cursor-pointer text-xs font-medium text-slate-400 select-none">
+              HTML用 カスタムCSSセレクタ（任意）
+            </summary>
+            <div class="mt-3 grid grid-cols-2 gap-2">
+              <input name="selectorItem" placeholder="カード (.job-card)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+              <input name="selectorTitle" placeholder="タイトル (h2)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+              <input name="selectorLink" placeholder="リンク (a)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+              <input name="selectorCompany" placeholder="企業名 (.company)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+              <input name="selectorPrice" placeholder="単価 (.price)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+              <input name="selectorTags" placeholder="タグ (.tag)" class="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600" />
+            </div>
+          </details>
+
+          <button
+            type="submit"
+            class="mt-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 cursor-pointer"
+          >
+            ＋ URLを登録して取得
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 絞り込み・検索バー（非表示） -->
+    <section hidden class="hidden! mt-8 rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div class="relative flex-1">
+          <input
+            id="search-keyword"
+            type="search"
+            placeholder="キーワードで絞り込み（言語・単価・リモート・企業名など）"
+            class="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+          />
+        </div>
+        <select
+          id="filter-source"
+          class="rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none sm:w-64"
+        >
+          <option value="all">すべてのURL</option>
+        </select>
+        <span id="filtered-count" class="text-xs font-medium text-slate-400 whitespace-nowrap"></span>
+      </div>
+      <div id="tag-chips" class="mt-3 flex flex-wrap gap-1.5 empty:hidden"></div>
+    </section>
+
+    <!-- 仕事一覧グリッド -->
+    <section class="mt-6">
+      <div id="jobs-grid" class="grid gap-4 md:grid-cols-2 lg:grid-cols-3"></div>
+    </section>
+  </div>
+
+  <!-- 手動登録・JSONインポートモーダル -->
+  <div id="import-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/70 p-4 backdrop-blur-sm flex">
+    <div class="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white">案件を手動登録 / JSONインポート</h3>
+        <button id="btn-close-import" type="button" class="text-slate-400 hover:text-white cursor-pointer">✕</button>
+      </div>
+
+      <div class="mt-4 flex gap-2">
+        <button id="tab-single" type="button" class="flex-1 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white cursor-pointer">
+          1件ずつ入力
+        </button>
+        <button id="tab-bulk" type="button" class="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 cursor-pointer">
+          JSON一括インポート
+        </button>
+      </div>
+
+      <!-- 1件入力フォーム -->
+      <form id="import-single-form" class="mt-4 flex flex-col gap-3">
+        <div>
+          <label for="import-source-id" class="block text-xs text-slate-400 mb-1">紐付け先URL</label>
+          <select id="import-source-id" name="sourceId" class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"></select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">案件タイトル *</label>
+          <input name="title" required placeholder="例: TypeScript / Next.js フロントエンド開発" class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">案件URL（任意）</label>
+          <input name="url" type="url" placeholder="https://..." class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <input name="company" placeholder="企業名" class="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+          <input name="compensation" placeholder="単価 (例: 80〜100万円/月)" class="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <input name="workStyle" placeholder="稼働 (例: フルリモート / 週4〜5)" class="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+          <input name="tags" placeholder="タグ (カンマ区切り: TypeScript, React)" class="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+        </div>
+        <textarea name="description" rows="2" placeholder="メモ・概要" class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"></textarea>
+        <button type="submit" class="rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 cursor-pointer">
+          登録する
+        </button>
+      </form>
+
+      <!-- JSON一括フォーム -->
+      <form id="import-bulk-form" class="mt-4 hidden flex-col gap-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">紐付け先ID（既定: findy-freelance-default）</label>
+          <input name="bulkSourceId" value="findy-freelance-default" class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">JSON配列</label>
+          <textarea
+            name="jsonText"
+            rows="6"
+            required
+            placeholder='[{"title":"案件名","url":"https://...","compensation":"90万円/月","workStyle":"フルリモート","tags":["TypeScript","Next.js"]}]'
+            class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100"
+          ></textarea>
+        </div>
+        <button type="submit" class="rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 cursor-pointer">
+          JSONを取り込む
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="hidden"></div>
+
+  <script>
+    import '@/scripts/dashboard.ts';
+  </script>
+</Layout>
