@@ -1,5 +1,8 @@
 import * as cheerio from 'cheerio';
+import type { AnyNode } from 'domhandler';
 import crypto from 'node:crypto';
+import { isClosedHtmlCard, isClosedJobItem, isClosedJsonRecord } from '../closedJob';
+import { parsePublishedDate } from '../dateElapsed';
 import type { JobItem, JobSource, ParsedPageResult } from '../types';
 
 function makeId(sourceId: string, url: string, title: string): string {
@@ -29,6 +32,167 @@ function extractWorkStyleFromText(text: string): string | undefined {
   const keywords = ['フルリモート', '一部リモート', 'リモート可', '週5', '週4', '週3', '出社'];
   const found = keywords.filter((kw) => text.includes(kw));
   return found.length > 0 ? found.join(' / ') : undefined;
+}
+
+const LABELED_DATE_RE =
+  /(?:登録日|掲載日|公開日|更新日|投稿日|初回公開日|登録日時)\s*[:：]?\s*(\d{4}\s*[./\-年]\s*\d{1,2}\s*[./\-月]\s*\d{1,2}\s*日?)/;
+const BARE_DATE_OR_RELATIVE_RE =
+  /(\d{4}\s*[./\-年]\s*\d{1,2}\s*[./\-月]\s*\d{1,2}\s*日?|\d+\s*(?:時間前|日前|週間前|(?:ヶ月|か月|カ月|ケ月)前)|今日|本日|昨日)/;
+
+function normalizeDateCandidate(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = cleanText(raw);
+  if (!cleaned) return undefined;
+  if (parsePublishedDate(cleaned)) {
+    return cleaned;
+  }
+  const match = cleaned.match(BARE_DATE_OR_RELATIVE_RE);
+  if (match && parsePublishedDate(match[1])) {
+    return cleanText(match[1]);
+  }
+  return undefined;
+}
+
+/**
+ * HTML案件カードから登録日・掲載日（publishedAt）を抽出する
+ */
+function extractDateFromHtmlCard(
+  card: cheerio.Cheerio<AnyNode>,
+  dateSelector?: string
+): string | undefined {
+  // 1. カスタムセレクタ指定がある場合
+  if (dateSelector) {
+    const target = card.find(dateSelector).first();
+    const fromAttr = normalizeDateCandidate(target.attr('datetime') || target.attr('content'));
+    if (fromAttr) return fromAttr;
+    const fromText = normalizeDateCandidate(target.text());
+    if (fromText) return fromText;
+  }
+
+  // 2. <time> タグ
+  const timeEl = card.find('time').first();
+  if (timeEl.length > 0) {
+    const fromAttr = normalizeDateCandidate(timeEl.attr('datetime'));
+    if (fromAttr) return fromAttr;
+    const fromText = normalizeDateCandidate(timeEl.text());
+    if (fromText) return fromText;
+  }
+
+  // 3. 日付系クラス・属性を持つ要素
+  const dateSelectors = [
+    '[class*="publish"]',
+    '[class*="posted"]',
+    '[class*="created"]',
+    '[class*="updated"]',
+    '[class*="date"]',
+    '[class*="Date"]',
+  ];
+  for (const sel of dateSelectors) {
+    const found = card.find(sel);
+    for (let i = 0; i < Math.min(found.length, 4); i += 1) {
+      const node = found.eq(i);
+      const fromAttr = normalizeDateCandidate(node.attr('datetime') || node.attr('content'));
+      if (fromAttr) return fromAttr;
+      const text = cleanText(node.text());
+      // 稼働開始時期等の誤抽出を避けるため、短文または明示ラベル付きのみ採用
+      if (text.length <= 40 && !/(?:開始|参画|稼働|締切|期限|終了)/.test(text)) {
+        const normalized = normalizeDateCandidate(text);
+        if (normalized) return normalized;
+      }
+    }
+  }
+
+  // 4. カード本文中の明示的な登録日・掲載日ラベル
+  const cardText = cleanText(card.text());
+  const labeled = cardText.match(LABELED_DATE_RE);
+  if (labeled?.[1]) {
+    return cleanText(labeled[1]);
+  }
+
+  return undefined;
+}
+
+function findDatePostedInJsonLd(node: unknown): string | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  if (Array.isArray(node)) {
+    for (const entry of node) {
+      const hit = findDatePostedInJsonLd(entry);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  const obj = node as Record<string, unknown>;
+  const typeVal = obj['@type'];
+  const isJob =
+    typeVal === 'JobPosting' ||
+    (Array.isArray(typeVal) && typeVal.includes('JobPosting'));
+  if (isJob && typeof obj.datePosted === 'string' && parsePublishedDate(obj.datePosted)) {
+    return obj.datePosted.trim();
+  }
+
+  if (obj['@graph']) {
+    const hit = findDatePostedInJsonLd(obj['@graph']);
+    if (hit) return hit;
+  }
+  if (Array.isArray(obj.itemListElement)) {
+    for (const entry of obj.itemListElement) {
+      if (entry && typeof entry === 'object') {
+        const inner = (entry as Record<string, unknown>).item ?? entry;
+        const hit = findDatePostedInJsonLd(inner);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 案件詳細ページのHTMLから登録日・掲載日（datePosted 等）を抽出する
+ */
+export function extractPublishedAtFromDetailHtml(html: string): string | undefined {
+  const $ = cheerio.load(html);
+
+  // 1. JSON-LD (schema.org JobPosting.datePosted) を最優先
+  let fromJsonLd: string | undefined;
+  $('script[type="application/ld+json"]').each((_, el) => {
+    if (fromJsonLd) return;
+    const raw = $(el).text().trim();
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      fromJsonLd = findDatePostedInJsonLd(parsed);
+    } catch {
+      // 不正なJSON-LDは無視
+    }
+  });
+  if (fromJsonLd) return fromJsonLd;
+
+  // 2. メタタグ（article:published_time / date 等）
+  const metaSelectors = [
+    'meta[property="article:published_time"]',
+    'meta[name="pubdate"]',
+    'meta[name="publish-date"]',
+    'meta[name="date"]',
+    'meta[property="og:updated_time"]',
+  ];
+  for (const sel of metaSelectors) {
+    const val = normalizeDateCandidate($(sel).attr('content'));
+    if (val) return val;
+  }
+
+  // 3. <time datetime="...">
+  const timeAttr = normalizeDateCandidate($('main time[datetime], article time[datetime], time[datetime]').first().attr('datetime'));
+  if (timeAttr) return timeAttr;
+
+  // 4. 本文中の「登録日 / 掲載日 / 公開日 / 更新日」ラベル
+  const bodyText = cleanText($('main').text() || $('body').text()).slice(0, 6000);
+  const labeled = bodyText.match(LABELED_DATE_RE);
+  if (labeled?.[1] && parsePublishedDate(labeled[1])) {
+    return cleanText(labeled[1]);
+  }
+
+  return undefined;
 }
 
 function parseIntLoose(raw: string | undefined): number | undefined {
@@ -208,6 +372,7 @@ function parseJsonLd(
       typeVal === 'JobPosting' ||
       (Array.isArray(typeVal) && typeVal.includes('JobPosting'));
     if (!isJob) return;
+    if (isClosedJsonRecord(obj)) return;
 
     const title = typeof obj.title === 'string' ? cleanText(obj.title) : '';
     if (!title) return;
@@ -255,7 +420,7 @@ function parseJsonLd(
       tags.push(obj.employmentType.trim());
     }
 
-    items.push({
+    const item: JobItem = {
       id: makeId(source.id, url, title),
       sourceId: source.id,
       sourceName: source.name,
@@ -267,7 +432,10 @@ function parseJsonLd(
       tags: Array.from(new Set(tags)).slice(0, 10),
       description,
       publishedAt,
-    });
+    };
+    if (!isClosedJobItem(item)) {
+      items.push(item);
+    }
   };
 
   $('script[type="application/ld+json"]').each((_, el) => {
@@ -303,9 +471,14 @@ export function parseHtmlPage(
     const cfg = source.selectorConfig;
     const items: JobItem[] = [];
     const seen = new Set<string>();
+    let matchedAnyCard = false;
 
     $(cfg.item!).each((_, el) => {
+      matchedAnyCard = true;
       const card = $(el);
+      // 募集終了ラベル・終了クラスが付与されたカードは除外
+      if (isClosedHtmlCard($, card)) return;
+
       const titleEl = cfg.title ? card.find(cfg.title).first() : card.find('h1, h2, h3, h4, a').first();
       const title = cleanText(titleEl.text());
       if (!title) return;
@@ -332,7 +505,9 @@ export function parseHtmlPage(
         });
       }
 
-      items.push({
+      const publishedAt = extractDateFromHtmlCard(card, cfg.date);
+
+      const item: JobItem = {
         id: makeId(source.id, url, title),
         sourceId: source.id,
         sourceName: source.name,
@@ -343,10 +518,14 @@ export function parseHtmlPage(
         workStyle: extractWorkStyleFromText(card.text()),
         tags: tags.slice(0, 12),
         description,
-      });
+        publishedAt,
+      };
+      if (!isClosedJobItem(item)) {
+        items.push(item);
+      }
     });
 
-    if (items.length > 0) {
+    if (matchedAnyCard) {
       return { items, nextPageUrl, totalCount };
     }
   }
@@ -373,6 +552,8 @@ export function parseHtmlPage(
   for (const selector of candidateSelectors) {
     $(selector).each((_, el) => {
       const card = $(el);
+      if (isClosedHtmlCard($, card)) return;
+
       const linkEl = card.is('a[href]') ? card : card.find('a[href]').first();
       const href = linkEl.attr('href');
       if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
@@ -400,7 +581,9 @@ export function parseHtmlPage(
         }
       });
 
-      items.push({
+      const publishedAt = extractDateFromHtmlCard(card);
+
+      const item: JobItem = {
         id: makeId(source.id, url, title),
         sourceId: source.id,
         sourceName: source.name,
@@ -410,7 +593,11 @@ export function parseHtmlPage(
         workStyle: extractWorkStyleFromText(cardText),
         tags: tags.slice(0, 10),
         description: description || undefined,
-      });
+        publishedAt,
+      };
+      if (!isClosedJobItem(item)) {
+        items.push(item);
+      }
     });
 
     if (items.length >= 3) break;

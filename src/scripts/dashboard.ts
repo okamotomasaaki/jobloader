@@ -1,4 +1,5 @@
 import type { JobItem, JobSource, JobsApiResponse, SourceFetchResult, SourceType } from '@/lib/types';
+import { formatElapsedDays, type ElapsedTone } from '@/lib/dateElapsed';
 import {
   SORT_OPTIONS,
   isFrontendFocused,
@@ -362,6 +363,215 @@ function createCompensationBadge(compensation: string): HTMLSpanElement {
   return badge;
 }
 
+const DATE_CACHE_KEY = 'jobloader_published_dates_v1';
+const DATE_CACHE_FOUND_TTL_MS = 12 * 60 * 60 * 1000;
+const DATE_CACHE_MISS_TTL_MS = 30 * 60 * 1000;
+const DATE_CACHE_MAX_ENTRIES = 1_000;
+const DATE_BATCH_SIZE = 10;
+
+interface LocalDateCacheEntry {
+  v: string | null;
+  exp: number;
+}
+
+let dateCacheMem: Record<string, LocalDateCacheEntry> | null = null;
+let dateObserver: IntersectionObserver | null = null;
+const pendingDateQueue = new Set<string>();
+const inFlightDateUrls = new Set<string>();
+let dateFlushTimer: number | null = null;
+
+function loadDateCache(): Record<string, LocalDateCacheEntry> {
+  if (dateCacheMem) return dateCacheMem;
+  const now = Date.now();
+  const cleaned: Record<string, LocalDateCacheEntry> = {};
+  try {
+    const raw = window.localStorage.getItem(DATE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, LocalDateCacheEntry>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, entry] of Object.entries(parsed)) {
+          if (entry && typeof entry.exp === 'number' && entry.exp > now) {
+            cleaned[k] = entry;
+          }
+        }
+      }
+    }
+  } catch {
+    // localStorage 利用不可時はメモリのみ使用
+  }
+  dateCacheMem = cleaned;
+  return cleaned;
+}
+
+function getCachedPublishedAt(url: string): string | null | undefined {
+  const cache = loadDateCache();
+  const entry = cache[url];
+  if (!entry) return undefined;
+  if (entry.exp <= Date.now()) {
+    delete cache[url];
+    return undefined;
+  }
+  return entry.v;
+}
+
+function saveCachedPublishedDates(updates: Record<string, string | null>): void {
+  const cache = loadDateCache();
+  const now = Date.now();
+  for (const [url, value] of Object.entries(updates)) {
+    cache[url] = {
+      v: value,
+      exp: now + (value ? DATE_CACHE_FOUND_TTL_MS : DATE_CACHE_MISS_TTL_MS),
+    };
+  }
+  const keys = Object.keys(cache);
+  if (keys.length > DATE_CACHE_MAX_ENTRIES) {
+    keys.sort((a, b) => cache[a].exp - cache[b].exp);
+    for (const oldKey of keys.slice(0, keys.length - DATE_CACHE_MAX_ENTRIES)) {
+      delete cache[oldKey];
+    }
+  }
+  try {
+    window.localStorage.setItem(DATE_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // 容量超過等は無視
+  }
+}
+
+function getElapsedBadgeClasses(tone: ElapsedTone | 'loading' | 'unknown'): string {
+  const base =
+    'shrink-0 inline-flex items-center rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-semibold tracking-tight whitespace-nowrap';
+  switch (tone) {
+    case 'fresh':
+      return `${base} border-emerald-500/35 bg-emerald-500/15 text-emerald-300`;
+    case 'recent':
+      return `${base} border-sky-500/35 bg-sky-500/15 text-sky-300`;
+    case 'normal':
+      return `${base} border-slate-700 bg-slate-800/90 text-slate-300`;
+    case 'old':
+      return `${base} border-amber-500/30 bg-amber-500/10 text-amber-300`;
+    case 'loading':
+    case 'unknown':
+      return `${base} border-slate-800 bg-slate-900/90 text-slate-500 font-medium`;
+  }
+}
+
+function applyElapsedBadgeState(
+  badge: HTMLSpanElement,
+  publishedAt: string | null | undefined,
+  isPending: boolean
+): void {
+  if (publishedAt) {
+    const info = formatElapsedDays(publishedAt);
+    if (info) {
+      badge.className = getElapsedBadgeClasses(info.tone);
+      badge.textContent = info.label;
+      badge.title = info.tooltip;
+      return;
+    }
+  }
+
+  if (isPending) {
+    badge.className = getElapsedBadgeClasses('loading');
+    badge.textContent = '経過日確認中…';
+    badge.title = '公開元ページから登録日を取得しています';
+    return;
+  }
+
+  badge.className = getElapsedBadgeClasses('unknown');
+  badge.textContent = '登録日不明';
+  badge.title = '公開元ページに登録日の記載がありません';
+}
+
+function updateDomBadgesForUrl(url: string, publishedAt: string | null): void {
+  const badges = document.querySelectorAll<HTMLSpanElement>('[data-job-date-url]');
+  for (const badge of badges) {
+    if (badge.dataset.jobDateUrl === url) {
+      applyElapsedBadgeState(badge, publishedAt, false);
+    }
+  }
+}
+
+async function flushPendingDates(): Promise<void> {
+  dateFlushTimer = null;
+  if (pendingDateQueue.size === 0) return;
+
+  const batch: string[] = [];
+  for (const url of pendingDateQueue) {
+    if (batch.length >= DATE_BATCH_SIZE) break;
+    pendingDateQueue.delete(url);
+    if (inFlightDateUrls.has(url)) continue;
+    const cached = getCachedPublishedAt(url);
+    if (cached !== undefined) {
+      updateDomBadgesForUrl(url, cached);
+      continue;
+    }
+    inFlightDateUrls.add(url);
+    batch.push(url);
+  }
+
+  if (pendingDateQueue.size > 0) {
+    scheduleDateFlush(120);
+  }
+  if (batch.length === 0) return;
+
+  try {
+    const res = await fetch('/api/job-dates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: batch }),
+    });
+    if (!res.ok) {
+      for (const url of batch) {
+        updateDomBadgesForUrl(url, null);
+      }
+      return;
+    }
+
+    const data = (await res.json()) as { dates?: Record<string, string | null> };
+    const dates = data.dates ?? {};
+    saveCachedPublishedDates(dates);
+
+    for (const url of batch) {
+      const resolved = dates[url] ?? null;
+      if (resolved) {
+        for (const item of state.items) {
+          if (safeHref(item.url) === url && !item.publishedAt) {
+            item.publishedAt = resolved;
+          }
+        }
+      }
+      updateDomBadgesForUrl(url, resolved);
+    }
+  } catch {
+    for (const url of batch) {
+      updateDomBadgesForUrl(url, null);
+    }
+  } finally {
+    for (const url of batch) {
+      inFlightDateUrls.delete(url);
+    }
+  }
+}
+
+function scheduleDateFlush(delayMs: number = 60): void {
+  if (dateFlushTimer !== null) return;
+  dateFlushTimer = window.setTimeout(() => {
+    void flushPendingDates();
+  }, delayMs);
+}
+
+function queueDateLookup(url: string): void {
+  if (!url || url === '#') return;
+  if (inFlightDateUrls.has(url)) return;
+  const cached = getCachedPublishedAt(url);
+  if (cached !== undefined) {
+    updateDomBadgesForUrl(url, cached);
+    return;
+  }
+  pendingDateQueue.add(url);
+  scheduleDateFlush(60);
+}
+
 function renderSortControls(): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>('#sort-buttons [data-sort-key]');
   for (const btn of buttons) {
@@ -387,6 +597,12 @@ function renderJobs(): void {
   const countLabel = document.getElementById('filtered-count');
   const visibleCountLabel = document.getElementById('visible-jobs-count');
   if (!container) return;
+
+  if (dateObserver) {
+    dateObserver.disconnect();
+    dateObserver = null;
+  }
+
   container.innerHTML = '';
 
   if (state.loading) {
@@ -431,29 +647,68 @@ function renderJobs(): void {
     return;
   }
 
+  if (typeof IntersectionObserver !== 'undefined') {
+    dateObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const target = entry.target as HTMLElement;
+          const url = target.dataset.observeDateUrl;
+          dateObserver?.unobserve(target);
+          if (url) {
+            queueDateLookup(url);
+          }
+        }
+      },
+      { rootMargin: '250px 0px' }
+    );
+  }
+
   for (const item of filtered) {
+    const href = safeHref(item.url);
     const card = el(
       'article',
-      'group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-sm transition hover:border-indigo-500/40 hover:bg-slate-900'
+      'relative group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-sm transition hover:border-indigo-500/50 hover:bg-slate-900 cursor-pointer'
     );
 
     const top = el('div');
 
-    if (item.compensation || item.workStyle) {
-      const infoRow = el('div', 'mb-2.5 flex flex-wrap items-center gap-2');
-      if (item.compensation) {
-        infoRow.appendChild(createCompensationBadge(item.compensation));
+    // カード最上段: 左に単価・稼働バッジ、右肩に「登録からの経過日数」バッジを常時表示
+    const headerRow = el('div', 'mb-2.5 flex items-start justify-between gap-2');
+    const infoRow = el('div', 'flex min-w-0 flex-1 flex-wrap items-center gap-2');
+    if (item.compensation) {
+      infoRow.appendChild(createCompensationBadge(item.compensation));
+    }
+    if (item.workStyle) {
+      infoRow.appendChild(
+        el(
+          'span',
+          'inline-flex items-center rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs text-slate-300',
+          item.workStyle
+        )
+      );
+    }
+    headerRow.appendChild(infoRow);
+
+    const cachedDate = !item.publishedAt && href !== '#' ? getCachedPublishedAt(href) : undefined;
+    const effectivePublishedAt = item.publishedAt ?? (cachedDate ?? undefined);
+    const needsLookup = !effectivePublishedAt && cachedDate === undefined && href !== '#';
+
+    const elapsedBadge = el('span');
+    if (href !== '#') {
+      elapsedBadge.dataset.jobDateUrl = href;
+    }
+    applyElapsedBadgeState(elapsedBadge, effectivePublishedAt, needsLookup);
+    headerRow.appendChild(elapsedBadge);
+    top.appendChild(headerRow);
+
+    if (needsLookup) {
+      if (dateObserver) {
+        card.dataset.observeDateUrl = href;
+        dateObserver.observe(card);
+      } else {
+        queueDateLookup(href);
       }
-      if (item.workStyle) {
-        infoRow.appendChild(
-          el(
-            'span',
-            'inline-flex items-center rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs text-slate-300',
-            item.workStyle
-          )
-        );
-      }
-      top.appendChild(infoRow);
     }
 
     const metaRow = el('div', 'flex flex-wrap items-center justify-between gap-2 mb-2.5');
@@ -493,18 +748,15 @@ function renderJobs(): void {
       );
     }
     metaRow.appendChild(badgeWrap);
-
-    if (item.publishedAt) {
-      metaRow.appendChild(el('span', 'text-[0.6875rem] text-slate-500', item.publishedAt));
-    }
     top.appendChild(metaRow);
 
+    // ストレッチリンク（after:inset-0）によりパネル全体をクリック・中クリック対応にする
     const titleLink = el(
       'a',
-      'block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2',
+      "block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2 focus:outline-none focus-visible:text-indigo-300 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl",
       item.title
     );
-    titleLink.href = safeHref(item.url);
+    titleLink.href = href;
     titleLink.target = '_blank';
     titleLink.rel = 'noopener noreferrer';
     top.appendChild(titleLink);
@@ -534,23 +786,24 @@ function renderJobs(): void {
     if (item.isManual) {
       const removeBtn = el(
         'button',
-        'text-xs text-rose-400 hover:text-rose-300 cursor-pointer',
+        'relative z-10 text-xs text-rose-400 hover:text-rose-300 cursor-pointer',
         '削除'
       );
       removeBtn.type = 'button';
-      removeBtn.addEventListener('click', () => handleDeleteManualJob(item.id));
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void handleDeleteManualJob(item.id);
+      });
       actionWrap.appendChild(removeBtn);
     }
 
-    const detailLink = el(
-      'a',
-      'text-xs font-medium text-indigo-400 hover:text-indigo-300',
-      '詳細を見る ↗'
+    actionWrap.appendChild(
+      el(
+        'span',
+        'text-xs font-medium text-indigo-400 group-hover:text-indigo-300 transition',
+        '詳細を見る ↗'
+      )
     );
-    detailLink.href = safeHref(item.url);
-    detailLink.target = '_blank';
-    detailLink.rel = 'noopener noreferrer';
-    actionWrap.appendChild(detailLink);
     footer.appendChild(actionWrap);
 
     card.appendChild(footer);
@@ -576,7 +829,11 @@ async function loadAll(): Promise<void> {
     if (jobsRes.ok) {
       const jobsJson = (await jobsRes.json()) as JobsApiResponse;
       state.results = jobsJson.results || [];
-      state.items = jobsJson.items || [];
+      state.items = (jobsJson.items || []).map((item) => {
+        if (item.publishedAt) return item;
+        const cached = getCachedPublishedAt(safeHref(item.url));
+        return cached ? { ...item, publishedAt: cached } : item;
+      });
       state.reportedTotalJobs = jobsJson.summary?.reportedTotalJobs ?? state.items.length;
       state.fetchedAt = jobsJson.fetchedAt;
     }

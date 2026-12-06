@@ -2,8 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRssFeed } from '../src/lib/adapters/rssAdapter';
 import { parseJsonJobs, parseJsonPage } from '../src/lib/adapters/jsonAdapter';
-import { parseHtmlJobs, parseHtmlPage } from '../src/lib/adapters/htmlAdapter';
+import {
+  extractPublishedAtFromDetailHtml,
+  parseHtmlJobs,
+  parseHtmlPage,
+} from '../src/lib/adapters/htmlAdapter';
 import { fetchSourceJobs } from '../src/lib/adapters/index';
+import { formatElapsedDays, getElapsedDays, parsePublishedDate } from '../src/lib/dateElapsed';
 import { validateExternalUrl } from '../src/lib/storage';
 import {
   getFrontendScore,
@@ -267,4 +272,149 @@ test('sortJobs は金額順・登録順・媒体順・フロントエンド寄�
   assert.equal(getFullRemoteLevel(sampleJobs[2]), 0);
   const byFullRemote = sortJobs(sampleJobs, { key: 'fullRemote', direction: 'desc' });
   assert.deepEqual(byFullRemote.map((j) => j.id), ['job-fe', 'job-be', 'job-noprice']);
+});
+
+test('HTML / JSON / RSS アダプターは募集終了案件を自動で除外する', () => {
+  // HTML: レバテック形式の .closedLabel や終了クラス付きカードを除外
+  const html = `
+    <main>
+      <article class="projectCard">
+        <p class="statusLabel -new">New</p>
+        <h3 class="nameGroup"><span class="name">募集中フロントエンド案件</span></h3>
+        <a href="/project/detail/1/">詳細を見る</a>
+      </article>
+      <article class="projectCard">
+        <p class="closedLabel">募集終了</p>
+        <h3 class="nameGroup"><span class="name">終了したフロントエンド案件</span></h3>
+        <a href="/project/detail/2/">詳細を見る</a>
+      </article>
+      <article class="projectCard is-closed">
+        <h3 class="nameGroup"><span class="name">クローズ済み案件</span></h3>
+        <a href="/project/detail/3/">詳細を見る</a>
+      </article>
+    </main>`;
+
+  const levtechLikeSource: JobSource = {
+    ...mockSource,
+    type: 'html',
+    selectorConfig: {
+      item: 'article.projectCard',
+      title: '.nameGroup .name',
+      link: 'a[href*="/project/detail/"]',
+    },
+  };
+  const htmlResult = parseHtmlPage(html, levtechLikeSource, 'https://example.com/project/search/');
+  assert.equal(htmlResult.items.length, 1);
+  assert.equal(htmlResult.items[0].title, '募集中フロントエンド案件');
+
+  // HTML: 全件終了ページでも汎用フォールバックに落ちず 0 件を返す
+  const allClosedHtml = `
+    <main>
+      <article class="projectCard">
+        <p class="closedLabel">募集終了</p>
+        <h3 class="nameGroup"><span class="name">終了案件のみ</span></h3>
+        <a href="/project/detail/9/">詳細を見る</a>
+      </article>
+    </main>`;
+  const allClosedResult = parseHtmlPage(allClosedHtml, levtechLikeSource, 'https://example.com/project/search/p2/');
+  assert.equal(allClosedResult.items.length, 0);
+
+  // JSON: is_closed / status: closed / タイトルに「募集終了」を含む案件を除外
+  const json = JSON.stringify({
+    works: [
+      { title: '募集中TypeScript案件', url: '/works/1', is_closed: false, status: 'open' },
+      { title: 'フラグ終了案件', url: '/works/2', is_closed: true },
+      { title: 'ステータス終了案件', url: '/works/3', status: 'closed' },
+      { title: '【募集終了】テキスト終了案件', url: '/works/4' },
+    ],
+  });
+  const jsonItems = parseJsonJobs(json, mockSource);
+  assert.equal(jsonItems.length, 1);
+  assert.equal(jsonItems[0].title, '募集中TypeScript案件');
+
+  // RSS: 募集終了を含むアイテムを除外
+  const rss = `<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>募集中Next.js案件</title>
+          <link>https://example.com/jobs/open</link>
+        </item>
+        <item>
+          <title>【受付終了】古いNext.js案件</title>
+          <link>https://example.com/jobs/closed</link>
+        </item>
+      </channel>
+    </rss>`;
+  const rssItems = parseRssFeed(rss, mockSource);
+  assert.equal(rssItems.length, 1);
+  assert.equal(rssItems[0].title, '募集中Next.js案件');
+});
+
+test('dateElapsed は JST 基準の経過日数・ラベル・鮮度トーンを正しく計算する', () => {
+  // 2026-12-06 15:00:00 JST (= 2026-12-06T06:00:00Z)
+  const now = new Date('2026-12-06T06:00:00Z');
+
+  // 当日（UTC 2026-12-05T15:55:52Z は JST 2026-12-06 00:55:52）
+  const today = formatElapsedDays('2026-12-05T15:55:52Z', now);
+  assert.ok(today);
+  assert.equal(today.days, 0);
+  assert.equal(today.label, '本日（0日）');
+  assert.equal(today.dateText, '2026/12/06');
+  assert.equal(today.tone, 'fresh');
+
+  // 19日前（2026-11-17）
+  const older = formatElapsedDays('2026-11-17T10:05:37Z', now);
+  assert.ok(older);
+  assert.equal(older.days, 19);
+  assert.equal(older.label, '19日経過');
+  assert.equal(older.tone, 'normal');
+
+  // 日本語日付・相対表記
+  assert.equal(getElapsedDays('2026年12月4日', now), 2);
+  assert.equal(getElapsedDays('2026/11/01', now), 35);
+  assert.equal(formatElapsedDays('2026/11/01', now)?.tone, 'old');
+  assert.equal(getElapsedDays('5日前', now), 5);
+  assert.equal(formatElapsedDays('5日前', now)?.tone, 'recent');
+  assert.equal(parsePublishedDate('不正な日付', now), null);
+});
+
+test('HTMLカードおよび詳細ページHTMLから登録日（publishedAt / datePosted）を抽出する', () => {
+  // 詳細ページ JSON-LD JobPosting.datePosted
+  const detailHtml = `
+    <html><head>
+      <script type="application/ld+json">
+        {
+          "@context": "http://schema.org/",
+          "@type": "JobPosting",
+          "title": "React フロントエンド開発",
+          "datePosted": "2026-12-05T15:55:52Z"
+        }
+      </script>
+    </head><body></body></html>`;
+  assert.equal(extractPublishedAtFromDetailHtml(detailHtml), '2026-12-05T15:55:52Z');
+
+  // 詳細ページ 本文ラベルフォールバック
+  const detailLabeledHtml = `<html><body><main><p>掲載日：2026年11月28日</p></main></body></html>`;
+  assert.equal(extractPublishedAtFromDetailHtml(detailLabeledHtml), '2026年11月28日');
+
+  // 一覧カード内の <time datetime="..."> を自動抽出
+  const listHtml = `
+    <main>
+      <div class="job-card">
+        <time datetime="2026-12-01T00:00:00+09:00">2026/12/01</time>
+        <h2 class="title"><a href="/works/77">TypeScript / Astro 開発</a></h2>
+      </div>
+    </main>`;
+  const customSource: JobSource = {
+    ...mockSource,
+    selectorConfig: {
+      item: '.job-card',
+      title: '.title',
+      link: 'a',
+    },
+  };
+  const parsed = parseHtmlPage(listHtml, customSource, 'https://example.com/works');
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].publishedAt, '2026-12-01T00:00:00+09:00');
 });

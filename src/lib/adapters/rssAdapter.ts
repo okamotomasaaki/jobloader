@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import crypto from 'node:crypto';
+import { isClosedJobItem } from '../closedJob';
 import type { JobItem, JobSource } from '../types';
 
 function makeId(sourceId: string, url: string, title: string): string {
@@ -47,7 +48,7 @@ export function parseRssFeed(xml: string, source: JobSource): JobItem[] {
       if (val && !tags.includes(val)) tags.push(val);
     });
 
-    items.push({
+    const item: JobItem = {
       id: makeId(source.id, url, title),
       sourceId: source.id,
       sourceName: source.name,
@@ -57,7 +58,10 @@ export function parseRssFeed(xml: string, source: JobSource): JobItem[] {
       tags,
       description: description || undefined,
       publishedAt,
-    });
+    };
+    if (!isClosedJobItem(item)) {
+      items.push(item);
+    }
   });
 
   // Atom (<entry>)
@@ -84,7 +88,7 @@ export function parseRssFeed(xml: string, source: JobSource): JobItem[] {
         if (val && !tags.includes(val)) tags.push(val);
       });
 
-      items.push({
+      const item: JobItem = {
         id: makeId(source.id, url, title),
         sourceId: source.id,
         sourceName: source.name,
@@ -94,7 +98,10 @@ export function parseRssFeed(xml: string, source: JobSource): JobItem[] {
         tags,
         description: description || undefined,
         publishedAt,
-      });
+      };
+      if (!isClosedJobItem(item)) {
+        items.push(item);
+      }
     });
   }
 

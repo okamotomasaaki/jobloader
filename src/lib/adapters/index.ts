@@ -1,3 +1,4 @@
+import { isClosedJobItem } from '../closedJob';
 import { validateExternalUrl } from '../storage';
 import type { JobItem, JobSource, JobsApiResponse, SourceFetchResult } from '../types';
 import { parseHtmlPage } from './htmlAdapter';
@@ -189,6 +190,7 @@ export async function fetchSourceJobs(
 
       let addedOnThisPage = 0;
       for (const item of pageItems) {
+        if (isClosedJobItem(item)) continue;
         const dedupeKey = `${item.url}::${item.title}`;
         if (seenItemKeys.has(dedupeKey)) continue;
         seenItemKeys.add(dedupeKey);

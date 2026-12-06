@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isClosedJobItem, isClosedJsonRecord } from '../closedJob';
 import type { JobItem, JobSource, ParsedPageResult } from '../types';
 
 function makeId(sourceId: string, url: string, title: string): string {
@@ -171,6 +172,8 @@ export function parseJsonPage(
   const items: JobItem[] = [];
 
   for (const record of records) {
+    if (isClosedJsonRecord(record)) continue;
+
     const title =
       asString(record.title) ||
       asString(record.name) ||
@@ -220,7 +223,7 @@ export function parseJsonPage(
       asString(record.created_at) ||
       asString(record.updated_at);
 
-    items.push({
+    const item: JobItem = {
       id: makeId(source.id, url, title),
       sourceId: source.id,
       sourceName: source.name,
@@ -232,7 +235,10 @@ export function parseJsonPage(
       tags: extractTags(record),
       description: description || undefined,
       publishedAt,
-    });
+    };
+    if (!isClosedJobItem(item)) {
+      items.push(item);
+    }
   }
 
   return { items, nextPageUrl, totalCount };

@@ -1,3 +1,4 @@
+import { parsePublishedDate } from './dateElapsed';
 import type { JobItem } from './types';
 
 export type SortKey = 'registered' | 'price' | 'source' | 'frontend' | 'fullRemote';
@@ -94,9 +95,8 @@ export function parseCompensationYen(compensation?: string): number | null {
 }
 
 function parseTimestamp(raw?: string): number | null {
-  if (!raw) return null;
-  const ts = Date.parse(raw);
-  return Number.isFinite(ts) ? ts : null;
+  const parsed = parsePublishedDate(raw);
+  return parsed ? parsed.getTime() : null;
 }
 
 const STRONG_FRONTEND_PATTERNS: RegExp[] = [

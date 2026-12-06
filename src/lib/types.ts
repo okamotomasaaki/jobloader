@@ -15,6 +15,8 @@ export interface HtmlSelectorConfig {
   tags?: string;
   /** 概要説明要素のCSSセレクタ */
   description?: string;
+  /** 登録日・掲載日要素のCSSセレクタ */
+  date?: string;
 }
 
 export interface JobSource {

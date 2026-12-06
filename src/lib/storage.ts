@@ -27,7 +27,7 @@ const DEFAULT_SOURCES: JobSource[] = [
   {
     id: 'levtech-fe-fullremote',
     name: 'レバテックフリーランス（フロントエンド / JS・TS / フルリモート）',
-    url: 'https://freelance.levtech.jp/project/search/?order=3&remote[]=1&sala=7&occ[]=6&skill[]=4&skill[]=42&skill[]=39&skill[]=38&skill[]=50&skill[]=15&skill[]=58',
+    url: 'https://freelance.levtech.jp/project/search/?order=3&remote[]=1&sala=7&occ[]=6&skill[]=4&skill[]=42&skill[]=39&skill[]=38&skill[]=50&skill[]=15&skill[]=58&show_public_only=1',
     type: 'html',
     enabled: true,
     fetchAllPages: true,
@@ -40,7 +40,7 @@ const DEFAULT_SOURCES: JobSource[] = [
       tags: '.featureList .featureLabel',
       description: '.tableGroup',
     },
-    note: 'フロントエンドエンジニア・JavaScript/TypeScript/HTML/CSS・フルリモート条件（1ページ40件・ページ巡回対応）',
+    note: 'フロントエンドエンジニア・JavaScript/TypeScript/HTML/CSS・フルリモート条件・終了案件を除く（1ページ40件・ページ巡回対応）',
     createdAt: '2026-12-03T13:35:00.000Z',
   },
   {
@@ -239,10 +239,12 @@ export async function addManualJobs(
   items: Array<Omit<JobItem, 'id' | 'isManual'>>
 ): Promise<JobItem[]> {
   const existing = await readManualJobs();
+  const nowIso = new Date().toISOString();
   const created: JobItem[] = items.map((item) => ({
     ...item,
     id: `manual-${crypto.randomBytes(5).toString('hex')}`,
     tags: Array.isArray(item.tags) ? item.tags.filter(Boolean) : [],
+    publishedAt: item.publishedAt || nowIso,
     isManual: true,
   }));
   const next = [...created, ...existing];
