@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { extractPublishedAtFromDetailHtml } from '@/lib/adapters/htmlAdapter';
+import { extractDetailMetadataFromHtml } from '@/lib/adapters/htmlAdapter';
 import { validateExternalUrl } from '@/lib/storage';
 
 const MAX_URLS_PER_REQUEST = 12;
@@ -9,40 +9,53 @@ const CACHE_TTL_FOUND_MS = 12 * 60 * 60 * 1000;
 const CACHE_TTL_MISS_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 2_000;
 
-interface CacheEntry {
+export interface ResolvedJobDetail {
   publishedAt: string | null;
+  weeklyDays: string | null;
+  location: string | null;
+}
+
+interface CacheEntry {
+  detail: ResolvedJobDetail;
   expiresAt: number;
 }
 
-const dateCache = new Map<string, CacheEntry>();
+const detailCache = new Map<string, CacheEntry>();
 
-function getCachedDate(url: string, now: number): string | null | undefined {
-  const entry = dateCache.get(url);
+const EMPTY_DETAIL: ResolvedJobDetail = {
+  publishedAt: null,
+  weeklyDays: null,
+  location: null,
+};
+
+function getCachedDetail(url: string, now: number): ResolvedJobDetail | undefined {
+  const entry = detailCache.get(url);
   if (!entry) return undefined;
   if (entry.expiresAt <= now) {
-    dateCache.delete(url);
+    detailCache.delete(url);
     return undefined;
   }
-  return entry.publishedAt;
+  return entry.detail;
 }
 
-function setCachedDate(url: string, publishedAt: string | null, now: number): void {
-  if (dateCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = dateCache.keys().next().value;
-    if (oldestKey) dateCache.delete(oldestKey);
+function setCachedDetail(url: string, detail: ResolvedJobDetail, now: number): void {
+  if (detailCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = detailCache.keys().next().value;
+    if (oldestKey) detailCache.delete(oldestKey);
   }
-  const ttl = publishedAt ? CACHE_TTL_FOUND_MS : CACHE_TTL_MISS_MS;
-  dateCache.set(url, { publishedAt, expiresAt: now + ttl });
+  const hasAny = Boolean(detail.publishedAt || detail.weeklyDays || detail.location);
+  const ttl = hasAny ? CACHE_TTL_FOUND_MS : CACHE_TTL_MISS_MS;
+  detailCache.set(url, { detail, expiresAt: now + ttl });
 }
 
-async function resolveDetailDate(url: string): Promise<string | null> {
+async function resolveDetailMetadata(url: string): Promise<ResolvedJobDetail> {
   const now = Date.now();
-  const cached = getCachedDate(url, now);
+  const cached = getCachedDetail(url, now);
   if (cached !== undefined) return cached;
 
   const check = validateExternalUrl(url);
   if (!check.valid || !check.normalized) {
-    return null;
+    return EMPTY_DETAIL;
   }
 
   try {
@@ -57,17 +70,22 @@ async function resolveDetailDate(url: string): Promise<string | null> {
     });
 
     if (!res.ok) {
-      setCachedDate(url, null, now);
-      return null;
+      setCachedDetail(url, EMPTY_DETAIL, now);
+      return EMPTY_DETAIL;
     }
 
     const html = await res.text();
-    const publishedAt = extractPublishedAtFromDetailHtml(html) ?? null;
-    setCachedDate(url, publishedAt, now);
-    return publishedAt;
+    const extracted = extractDetailMetadataFromHtml(html);
+    const detail: ResolvedJobDetail = {
+      publishedAt: extracted.publishedAt ?? null,
+      weeklyDays: extracted.weeklyDays ?? null,
+      location: extracted.location ?? null,
+    };
+    setCachedDetail(url, detail, now);
+    return detail;
   } catch {
-    setCachedDate(url, null, now);
-    return null;
+    setCachedDetail(url, EMPTY_DETAIL, now);
+    return EMPTY_DETAIL;
   }
 }
 
@@ -93,6 +111,7 @@ export const POST: APIRoute = async ({ request }) => {
   );
 
   const dates: Record<string, string | null> = {};
+  const details: Record<string, ResolvedJobDetail> = {};
   let cursor = 0;
 
   async function worker(): Promise<void> {
@@ -100,14 +119,16 @@ export const POST: APIRoute = async ({ request }) => {
       const idx = cursor;
       cursor += 1;
       const targetUrl = uniqueUrls[idx];
-      dates[targetUrl] = await resolveDetailDate(targetUrl);
+      const resolved = await resolveDetailMetadata(targetUrl);
+      details[targetUrl] = resolved;
+      dates[targetUrl] = resolved.publishedAt;
     }
   }
 
   const workerCount = Math.min(CONCURRENCY, uniqueUrls.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-  return new Response(JSON.stringify({ dates }), {
+  return new Response(JSON.stringify({ dates, details }), {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',

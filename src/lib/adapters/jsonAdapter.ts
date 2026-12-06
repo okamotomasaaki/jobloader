@@ -207,8 +207,22 @@ export function parseJsonPage(
     const workStyle =
       asString(record.workStyle) ||
       asString(record.work_style) ||
-      asString(record.remote_type) ||
-      asString(record.location);
+      asString(record.remote_type);
+
+    const location =
+      asString(record.location) ||
+      asString(record.work_location) ||
+      asString(record.workplace) ||
+      asString(record.area) ||
+      asString(record.nearest_station) ||
+      asString(record.station);
+
+    const weeklyDays =
+      asString(record.weeklyDays) ||
+      asString(record.weekly_days) ||
+      asString(record.work_days) ||
+      asString(record.working_days) ||
+      asString(record.attendance_days);
 
     const description = (
       asString(record.description) ||
@@ -232,6 +246,8 @@ export function parseJsonPage(
       company,
       compensation,
       workStyle,
+      location,
+      weeklyDays,
       tags: extractTags(record),
       description: description || undefined,
       publishedAt,

@@ -23,6 +23,8 @@ interface DashboardState {
   fetchedAt: string | null;
 }
 
+const SORT_PREF_KEY = 'jobloader_sort_pref_v1';
+
 const state: DashboardState = {
   sources: [],
   results: [],
@@ -36,6 +38,44 @@ const state: DashboardState = {
   sortDirection: 'desc',
   fetchedAt: null,
 };
+
+function isValidSortKey(value: unknown): value is SortKey {
+  return typeof value === 'string' && SORT_OPTIONS.some((opt) => opt.key === value);
+}
+
+function isValidSortDirection(value: unknown): value is SortDirection {
+  return value === 'asc' || value === 'desc';
+}
+
+function loadSortPreference(): { sortKey: SortKey; sortDirection: SortDirection } {
+  try {
+    const raw = window.localStorage.getItem(SORT_PREF_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { key?: unknown; direction?: unknown };
+      if (isValidSortKey(parsed.key)) {
+        const meta = SORT_OPTIONS.find((opt) => opt.key === parsed.key);
+        const sortDirection = isValidSortDirection(parsed.direction)
+          ? parsed.direction
+          : (meta?.defaultDirection ?? 'desc');
+        return { sortKey: parsed.key, sortDirection };
+      }
+    }
+  } catch {
+    // localStorage 利用不可・破損時は既定値を使用
+  }
+  return { sortKey: 'registered', sortDirection: 'desc' };
+}
+
+function saveSortPreference(sortKey: SortKey, sortDirection: SortDirection): void {
+  try {
+    window.localStorage.setItem(
+      SORT_PREF_KEY,
+      JSON.stringify({ key: sortKey, direction: sortDirection })
+    );
+  } catch {
+    // プライベートモード・容量超過等は無視
+  }
+}
 
 function safeHref(rawUrl: string): string {
   try {
@@ -98,19 +138,121 @@ function getStatusBadge(result?: SourceFetchResult, enabled?: boolean): { label:
   }
 }
 
-function showToast(message: string, kind: 'info' | 'error' = 'info'): void {
+const ERROR_DISPLAY_DURATION_MS = 10_000;
+const INFO_TOAST_DURATION_MS = 4_000;
+
+let toastTimer: number | null = null;
+let fetchErrorTimer: number | null = null;
+let fetchErrorCountdownTimer: number | null = null;
+
+interface FetchErrorEntry {
+  title: string;
+  detail: string;
+}
+
+function hideFetchErrorBanner(): void {
+  if (fetchErrorTimer !== null) {
+    window.clearTimeout(fetchErrorTimer);
+    fetchErrorTimer = null;
+  }
+  if (fetchErrorCountdownTimer !== null) {
+    window.clearInterval(fetchErrorCountdownTimer);
+    fetchErrorCountdownTimer = null;
+  }
+  const banner = document.getElementById('fetch-error-banner');
+  if (!banner) return;
+  banner.classList.add('hidden');
+  banner.innerHTML = '';
+}
+
+function showFetchErrorBanner(
+  errors: FetchErrorEntry[],
+  durationMs: number = ERROR_DISPLAY_DURATION_MS
+): void {
+  hideFetchErrorBanner();
+  if (errors.length === 0) return;
+
+  const banner = document.getElementById('fetch-error-banner');
+  if (!banner) return;
+
+  let remainingSec = Math.max(1, Math.ceil(durationMs / 1000));
+
+  const headerRow = el('div', 'flex flex-wrap items-center justify-between gap-2');
+  headerRow.appendChild(
+    el(
+      'p',
+      'text-xs font-bold text-rose-200',
+      `データ取得に失敗した項目があります（${errors.length}件）`
+    )
+  );
+
+  const controls = el('div', 'flex items-center gap-2.5');
+  const countdownEl = el(
+    'span',
+    'text-[0.6875rem] font-medium text-rose-300/80 tabular-nums',
+    `${remainingSec}秒後に閉じます`
+  );
+  controls.appendChild(countdownEl);
+
+  const closeBtn = el(
+    'button',
+    'rounded-md border border-rose-500/30 bg-rose-900/50 px-1.5 py-0.5 text-xs text-rose-200 hover:bg-rose-900 cursor-pointer',
+    '✕'
+  );
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'エラー表示を閉じる');
+  closeBtn.addEventListener('click', () => hideFetchErrorBanner());
+  controls.appendChild(closeBtn);
+  headerRow.appendChild(controls);
+  banner.appendChild(headerRow);
+
+  const list = el('ul', 'mt-2 space-y-1 text-xs leading-relaxed text-rose-100/95');
+  for (const err of errors) {
+    const li = el('li', 'flex flex-col sm:flex-row sm:gap-1.5');
+    li.appendChild(el('span', 'font-semibold text-rose-200 shrink-0', `・${err.title}:`));
+    li.appendChild(el('span', 'text-rose-100/90 break-words', err.detail));
+    list.appendChild(li);
+  }
+  banner.appendChild(list);
+  banner.classList.remove('hidden');
+
+  fetchErrorCountdownTimer = window.setInterval(() => {
+    remainingSec -= 1;
+    if (remainingSec <= 0) {
+      hideFetchErrorBanner();
+      return;
+    }
+    countdownEl.textContent = `${remainingSec}秒後に閉じます`;
+  }, 1000);
+
+  fetchErrorTimer = window.setTimeout(() => {
+    hideFetchErrorBanner();
+  }, durationMs);
+}
+
+function showToast(
+  message: string,
+  kind: 'info' | 'error' = 'info',
+  durationMs?: number
+): void {
   const toast = document.getElementById('toast');
   if (!toast) return;
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
   toast.textContent = message;
-  toast.className = `fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-sm font-medium shadow-xl transition-all ${
+  toast.className = `fixed bottom-5 right-5 z-50 max-w-md whitespace-pre-line rounded-xl border px-4 py-3 text-sm font-medium shadow-xl transition-all ${
     kind === 'error'
       ? 'border-rose-500/40 bg-rose-950/95 text-rose-200'
       : 'border-indigo-500/40 bg-slate-900/95 text-slate-100'
   }`;
   toast.classList.remove('hidden');
-  window.setTimeout(() => {
+  const timeout = durationMs ?? (kind === 'error' ? ERROR_DISPLAY_DURATION_MS : INFO_TOAST_DURATION_MS);
+  toastTimer = window.setTimeout(() => {
     toast.classList.add('hidden');
-  }, 4000);
+    toastTimer = null;
+  }, timeout);
 }
 
 function renderSummary(): void {
@@ -333,6 +475,8 @@ function getFilteredItems(): JobItem[] {
         item.company || '',
         item.compensation || '',
         item.workStyle || '',
+        item.location || '',
+        item.weeklyDays || '',
         item.description || '',
         item.sourceName,
         ...item.tags,
@@ -363,35 +507,45 @@ function createCompensationBadge(compensation: string): HTMLSpanElement {
   return badge;
 }
 
-const DATE_CACHE_KEY = 'jobloader_published_dates_v1';
-const DATE_CACHE_FOUND_TTL_MS = 12 * 60 * 60 * 1000;
-const DATE_CACHE_MISS_TTL_MS = 30 * 60 * 1000;
-const DATE_CACHE_MAX_ENTRIES = 1_000;
-const DATE_BATCH_SIZE = 10;
+const DETAIL_CACHE_KEY = 'jobloader_job_details_v2';
+const DETAIL_CACHE_FOUND_TTL_MS = 12 * 60 * 60 * 1000;
+const DETAIL_CACHE_MISS_TTL_MS = 30 * 60 * 1000;
+const DETAIL_CACHE_MAX_ENTRIES = 1_000;
+const DETAIL_BATCH_SIZE = 10;
 
-interface LocalDateCacheEntry {
-  v: string | null;
+interface ResolvedJobDetail {
+  publishedAt: string | null;
+  weeklyDays: string | null;
+  location: string | null;
+}
+
+interface LocalDetailCacheEntry extends ResolvedJobDetail {
   exp: number;
 }
 
-let dateCacheMem: Record<string, LocalDateCacheEntry> | null = null;
+let detailCacheMem: Record<string, LocalDetailCacheEntry> | null = null;
 let dateObserver: IntersectionObserver | null = null;
-const pendingDateQueue = new Set<string>();
-const inFlightDateUrls = new Set<string>();
-let dateFlushTimer: number | null = null;
+const pendingDetailQueue = new Set<string>();
+const inFlightDetailUrls = new Set<string>();
+let detailFlushTimer: number | null = null;
 
-function loadDateCache(): Record<string, LocalDateCacheEntry> {
-  if (dateCacheMem) return dateCacheMem;
+function loadDetailCache(): Record<string, LocalDetailCacheEntry> {
+  if (detailCacheMem) return detailCacheMem;
   const now = Date.now();
-  const cleaned: Record<string, LocalDateCacheEntry> = {};
+  const cleaned: Record<string, LocalDetailCacheEntry> = {};
   try {
-    const raw = window.localStorage.getItem(DATE_CACHE_KEY);
+    const raw = window.localStorage.getItem(DETAIL_CACHE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, LocalDateCacheEntry>;
+      const parsed = JSON.parse(raw) as Record<string, LocalDetailCacheEntry>;
       if (parsed && typeof parsed === 'object') {
         for (const [k, entry] of Object.entries(parsed)) {
           if (entry && typeof entry.exp === 'number' && entry.exp > now) {
-            cleaned[k] = entry;
+            cleaned[k] = {
+              publishedAt: entry.publishedAt ?? null,
+              weeklyDays: entry.weeklyDays ?? null,
+              location: entry.location ?? null,
+              exp: entry.exp,
+            };
           }
         }
       }
@@ -399,39 +553,46 @@ function loadDateCache(): Record<string, LocalDateCacheEntry> {
   } catch {
     // localStorage 利用不可時はメモリのみ使用
   }
-  dateCacheMem = cleaned;
+  detailCacheMem = cleaned;
   return cleaned;
 }
 
-function getCachedPublishedAt(url: string): string | null | undefined {
-  const cache = loadDateCache();
+function getCachedDetail(url: string): ResolvedJobDetail | undefined {
+  const cache = loadDetailCache();
   const entry = cache[url];
   if (!entry) return undefined;
   if (entry.exp <= Date.now()) {
     delete cache[url];
     return undefined;
   }
-  return entry.v;
+  return {
+    publishedAt: entry.publishedAt,
+    weeklyDays: entry.weeklyDays,
+    location: entry.location,
+  };
 }
 
-function saveCachedPublishedDates(updates: Record<string, string | null>): void {
-  const cache = loadDateCache();
+function saveCachedDetails(updates: Record<string, ResolvedJobDetail>): void {
+  const cache = loadDetailCache();
   const now = Date.now();
-  for (const [url, value] of Object.entries(updates)) {
+  for (const [url, detail] of Object.entries(updates)) {
+    const hasAny = Boolean(detail.publishedAt || detail.weeklyDays || detail.location);
     cache[url] = {
-      v: value,
-      exp: now + (value ? DATE_CACHE_FOUND_TTL_MS : DATE_CACHE_MISS_TTL_MS),
+      publishedAt: detail.publishedAt ?? null,
+      weeklyDays: detail.weeklyDays ?? null,
+      location: detail.location ?? null,
+      exp: now + (hasAny ? DETAIL_CACHE_FOUND_TTL_MS : DETAIL_CACHE_MISS_TTL_MS),
     };
   }
   const keys = Object.keys(cache);
-  if (keys.length > DATE_CACHE_MAX_ENTRIES) {
+  if (keys.length > DETAIL_CACHE_MAX_ENTRIES) {
     keys.sort((a, b) => cache[a].exp - cache[b].exp);
-    for (const oldKey of keys.slice(0, keys.length - DATE_CACHE_MAX_ENTRIES)) {
+    for (const oldKey of keys.slice(0, keys.length - DETAIL_CACHE_MAX_ENTRIES)) {
       delete cache[oldKey];
     }
   }
   try {
-    window.localStorage.setItem(DATE_CACHE_KEY, JSON.stringify(cache));
+    window.localStorage.setItem(DETAIL_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // 容量超過等は無視
   }
@@ -482,37 +643,86 @@ function applyElapsedBadgeState(
   badge.title = '公開元ページに登録日の記載がありません';
 }
 
-function updateDomBadgesForUrl(url: string, publishedAt: string | null): void {
+function createConditionChip(label: string, value: string, muted = false): HTMLSpanElement {
+  const chip = el(
+    'span',
+    muted
+      ? 'inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/80 px-2 py-0.5 text-[0.6875rem] text-slate-500'
+      : 'inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-800/75 px-2 py-0.5 text-[0.6875rem] text-slate-200'
+  );
+  chip.appendChild(el('span', 'shrink-0 text-slate-400', label));
+  chip.appendChild(el('span', muted ? 'truncate' : 'truncate font-medium', value));
+  return chip;
+}
+
+function applyConditionsRowState(
+  row: HTMLDivElement,
+  weeklyDays: string | null | undefined,
+  location: string | null | undefined,
+  isPending: boolean
+): void {
+  row.innerHTML = '';
+
+  if (weeklyDays) {
+    row.appendChild(createConditionChip('週出勤', weeklyDays));
+  } else if (isPending) {
+    row.appendChild(createConditionChip('週出勤', '確認中…', true));
+  }
+
+  if (location) {
+    row.appendChild(createConditionChip('勤務地', location));
+  } else if (isPending) {
+    row.appendChild(createConditionChip('勤務地', '確認中…', true));
+  }
+
+  row.classList.toggle('hidden', row.childElementCount === 0);
+}
+
+function updateDomDetailsForUrl(url: string, resolved: ResolvedJobDetail): void {
   const badges = document.querySelectorAll<HTMLSpanElement>('[data-job-date-url]');
   for (const badge of badges) {
-    if (badge.dataset.jobDateUrl === url) {
-      applyElapsedBadgeState(badge, publishedAt, false);
-    }
+    if (badge.dataset.jobDateUrl !== url) continue;
+    const effectiveDate = badge.dataset.initialPublishedAt || resolved.publishedAt;
+    applyElapsedBadgeState(badge, effectiveDate, false);
+  }
+
+  const rows = document.querySelectorAll<HTMLDivElement>('[data-job-conditions-url]');
+  for (const row of rows) {
+    if (row.dataset.jobConditionsUrl !== url) continue;
+    const effectiveWeekly = row.dataset.initialWeeklyDays || resolved.weeklyDays;
+    const effectiveLocation = row.dataset.initialLocation || resolved.location;
+    applyConditionsRowState(row, effectiveWeekly, effectiveLocation, false);
   }
 }
 
-async function flushPendingDates(): Promise<void> {
-  dateFlushTimer = null;
-  if (pendingDateQueue.size === 0) return;
+async function flushPendingDetails(): Promise<void> {
+  detailFlushTimer = null;
+  if (pendingDetailQueue.size === 0) return;
 
   const batch: string[] = [];
-  for (const url of pendingDateQueue) {
-    if (batch.length >= DATE_BATCH_SIZE) break;
-    pendingDateQueue.delete(url);
-    if (inFlightDateUrls.has(url)) continue;
-    const cached = getCachedPublishedAt(url);
+  for (const url of pendingDetailQueue) {
+    if (batch.length >= DETAIL_BATCH_SIZE) break;
+    pendingDetailQueue.delete(url);
+    if (inFlightDetailUrls.has(url)) continue;
+    const cached = getCachedDetail(url);
     if (cached !== undefined) {
-      updateDomBadgesForUrl(url, cached);
+      updateDomDetailsForUrl(url, cached);
       continue;
     }
-    inFlightDateUrls.add(url);
+    inFlightDetailUrls.add(url);
     batch.push(url);
   }
 
-  if (pendingDateQueue.size > 0) {
-    scheduleDateFlush(120);
+  if (pendingDetailQueue.size > 0) {
+    scheduleDetailFlush(120);
   }
   if (batch.length === 0) return;
+
+  const emptyDetail: ResolvedJobDetail = {
+    publishedAt: null,
+    weeklyDays: null,
+    location: null,
+  };
 
   try {
     const res = await fetch('/api/job-dates', {
@@ -522,54 +732,64 @@ async function flushPendingDates(): Promise<void> {
     });
     if (!res.ok) {
       for (const url of batch) {
-        updateDomBadgesForUrl(url, null);
+        updateDomDetailsForUrl(url, emptyDetail);
       }
       return;
     }
 
-    const data = (await res.json()) as { dates?: Record<string, string | null> };
-    const dates = data.dates ?? {};
-    saveCachedPublishedDates(dates);
+    const data = (await res.json()) as {
+      dates?: Record<string, string | null>;
+      details?: Record<string, ResolvedJobDetail>;
+    };
+    const normalizedUpdates: Record<string, ResolvedJobDetail> = {};
+    for (const url of batch) {
+      const fromDetails = data.details?.[url];
+      normalizedUpdates[url] = {
+        publishedAt: fromDetails?.publishedAt ?? data.dates?.[url] ?? null,
+        weeklyDays: fromDetails?.weeklyDays ?? null,
+        location: fromDetails?.location ?? null,
+      };
+    }
+    saveCachedDetails(normalizedUpdates);
 
     for (const url of batch) {
-      const resolved = dates[url] ?? null;
-      if (resolved) {
-        for (const item of state.items) {
-          if (safeHref(item.url) === url && !item.publishedAt) {
-            item.publishedAt = resolved;
-          }
-        }
+      const resolved = normalizedUpdates[url] ?? emptyDetail;
+      for (const item of state.items) {
+        if (safeHref(item.url) !== url) continue;
+        if (!item.publishedAt && resolved.publishedAt) item.publishedAt = resolved.publishedAt;
+        if (!item.weeklyDays && resolved.weeklyDays) item.weeklyDays = resolved.weeklyDays;
+        if (!item.location && resolved.location) item.location = resolved.location;
       }
-      updateDomBadgesForUrl(url, resolved);
+      updateDomDetailsForUrl(url, resolved);
     }
   } catch {
     for (const url of batch) {
-      updateDomBadgesForUrl(url, null);
+      updateDomDetailsForUrl(url, emptyDetail);
     }
   } finally {
     for (const url of batch) {
-      inFlightDateUrls.delete(url);
+      inFlightDetailUrls.delete(url);
     }
   }
 }
 
-function scheduleDateFlush(delayMs: number = 60): void {
-  if (dateFlushTimer !== null) return;
-  dateFlushTimer = window.setTimeout(() => {
-    void flushPendingDates();
+function scheduleDetailFlush(delayMs: number = 60): void {
+  if (detailFlushTimer !== null) return;
+  detailFlushTimer = window.setTimeout(() => {
+    void flushPendingDetails();
   }, delayMs);
 }
 
-function queueDateLookup(url: string): void {
+function queueDetailLookup(url: string): void {
   if (!url || url === '#') return;
-  if (inFlightDateUrls.has(url)) return;
-  const cached = getCachedPublishedAt(url);
+  if (inFlightDetailUrls.has(url)) return;
+  const cached = getCachedDetail(url);
   if (cached !== undefined) {
-    updateDomBadgesForUrl(url, cached);
+    updateDomDetailsForUrl(url, cached);
     return;
   }
-  pendingDateQueue.add(url);
-  scheduleDateFlush(60);
+  pendingDetailQueue.add(url);
+  scheduleDetailFlush(60);
 }
 
 function renderSortControls(): void {
@@ -656,7 +876,7 @@ function renderJobs(): void {
           const url = target.dataset.observeDateUrl;
           dateObserver?.unobserve(target);
           if (url) {
-            queueDateLookup(url);
+            queueDetailLookup(url);
           }
         }
       },
@@ -690,15 +910,23 @@ function renderJobs(): void {
     }
     headerRow.appendChild(infoRow);
 
-    const cachedDate = !item.publishedAt && href !== '#' ? getCachedPublishedAt(href) : undefined;
-    const effectivePublishedAt = item.publishedAt ?? (cachedDate ?? undefined);
-    const needsLookup = !effectivePublishedAt && cachedDate === undefined && href !== '#';
+    const cachedDetail = href !== '#' ? getCachedDetail(href) : undefined;
+    const effectivePublishedAt = item.publishedAt ?? (cachedDetail?.publishedAt ?? undefined);
+    const effectiveWeeklyDays = item.weeklyDays ?? (cachedDetail?.weeklyDays ?? undefined);
+    const effectiveLocation = item.location ?? (cachedDetail?.location ?? undefined);
+    const needsLookup =
+      href !== '#' &&
+      cachedDetail === undefined &&
+      (!effectivePublishedAt || !effectiveWeeklyDays || !effectiveLocation);
 
     const elapsedBadge = el('span');
     if (href !== '#') {
       elapsedBadge.dataset.jobDateUrl = href;
+      if (item.publishedAt) {
+        elapsedBadge.dataset.initialPublishedAt = item.publishedAt;
+      }
     }
-    applyElapsedBadgeState(elapsedBadge, effectivePublishedAt, needsLookup);
+    applyElapsedBadgeState(elapsedBadge, effectivePublishedAt, needsLookup && !effectivePublishedAt);
     headerRow.appendChild(elapsedBadge);
     top.appendChild(headerRow);
 
@@ -707,7 +935,7 @@ function renderJobs(): void {
         card.dataset.observeDateUrl = href;
         dateObserver.observe(card);
       } else {
-        queueDateLookup(href);
+        queueDetailLookup(href);
       }
     }
 
@@ -765,6 +993,16 @@ function renderJobs(): void {
       top.appendChild(el('p', 'mt-1.5 text-xs font-medium text-slate-400', item.company));
     }
 
+    // 週出勤回数・勤務地の表示エリア（詳細ページからの遅延補完にも対応）
+    const conditionsRow = el('div', 'mt-2.5 flex flex-wrap items-center gap-1.5');
+    if (href !== '#') {
+      conditionsRow.dataset.jobConditionsUrl = href;
+      if (item.weeklyDays) conditionsRow.dataset.initialWeeklyDays = item.weeklyDays;
+      if (item.location) conditionsRow.dataset.initialLocation = item.location;
+    }
+    applyConditionsRowState(conditionsRow, effectiveWeeklyDays, effectiveLocation, needsLookup);
+    top.appendChild(conditionsRow);
+
     if (item.description) {
       top.appendChild(
         el('p', 'mt-3 text-xs leading-relaxed text-slate-400 line-clamp-3', item.description)
@@ -813,7 +1051,10 @@ function renderJobs(): void {
 
 async function loadAll(): Promise<void> {
   state.loading = true;
+  hideFetchErrorBanner();
   renderJobs();
+
+  const fetchErrors: FetchErrorEntry[] = [];
 
   try {
     const [srcRes, jobsRes] = await Promise.all([
@@ -824,22 +1065,62 @@ async function loadAll(): Promise<void> {
     if (srcRes.ok) {
       const srcJson = (await srcRes.json()) as { sources: JobSource[] };
       state.sources = srcJson.sources || [];
+    } else {
+      fetchErrors.push({
+        title: '取得元URL一覧 (/api/sources)',
+        detail: `HTTP ${srcRes.status} ${srcRes.statusText || ''} で取得に失敗しました。`.trim(),
+      });
     }
 
     if (jobsRes.ok) {
       const jobsJson = (await jobsRes.json()) as JobsApiResponse;
       state.results = jobsJson.results || [];
       state.items = (jobsJson.items || []).map((item) => {
-        if (item.publishedAt) return item;
-        const cached = getCachedPublishedAt(safeHref(item.url));
-        return cached ? { ...item, publishedAt: cached } : item;
+        const cached = getCachedDetail(safeHref(item.url));
+        if (!cached) return item;
+        return {
+          ...item,
+          publishedAt: item.publishedAt ?? (cached.publishedAt ?? undefined),
+          weeklyDays: item.weeklyDays ?? (cached.weeklyDays ?? undefined),
+          location: item.location ?? (cached.location ?? undefined),
+        };
       });
       state.reportedTotalJobs = jobsJson.summary?.reportedTotalJobs ?? state.items.length;
       state.fetchedAt = jobsJson.fetchedAt;
+
+      for (const result of state.results) {
+        if (result.status === 'blocked' || result.status === 'error') {
+          fetchErrors.push({
+            title: result.source.name,
+            detail:
+              result.message ||
+              (result.httpStatus
+                ? `HTTP ${result.httpStatus} によりデータの取得に失敗しました。`
+                : 'データの取得に失敗しました。'),
+          });
+        } else if (result.status === 'ok' && result.items.length === 0 && result.message) {
+          fetchErrors.push({
+            title: result.source.name,
+            detail: result.message,
+          });
+        }
+      }
+    } else {
+      fetchErrors.push({
+        title: '案件一覧 (/api/jobs)',
+        detail: `HTTP ${jobsRes.status} ${jobsRes.statusText || ''} で取得に失敗しました。`.trim(),
+      });
     }
   } catch (err) {
     console.error(err);
-    showToast('データの取得に失敗しました。', 'error');
+    const detail =
+      err instanceof Error && err.message
+        ? `通信エラーによりデータの取得に失敗しました（${err.message}）。`
+        : '通信エラーによりデータの取得に失敗しました。';
+    fetchErrors.push({
+      title: 'データ取得エラー',
+      detail,
+    });
   } finally {
     state.loading = false;
     renderSummary();
@@ -847,6 +1128,9 @@ async function loadAll(): Promise<void> {
     renderSourcesList();
     renderTagChips();
     renderJobs();
+    if (fetchErrors.length > 0) {
+      showFetchErrorBanner(fetchErrors, ERROR_DISPLAY_DURATION_MS);
+    }
   }
 }
 
@@ -1011,6 +1295,10 @@ function init(): void {
     renderJobs();
   });
 
+  const savedSort = loadSortPreference();
+  state.sortKey = savedSort.sortKey;
+  state.sortDirection = savedSort.sortDirection;
+
   document.getElementById('sort-buttons')?.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-sort-key]');
     const nextKey = target?.dataset.sortKey as SortKey | undefined;
@@ -1023,12 +1311,14 @@ function init(): void {
       state.sortKey = nextKey;
       state.sortDirection = meta?.defaultDirection ?? 'desc';
     }
+    saveSortPreference(state.sortKey, state.sortDirection);
     renderSortControls();
     renderJobs();
   });
 
   document.getElementById('btn-sort-direction')?.addEventListener('click', () => {
     state.sortDirection = state.sortDirection === 'desc' ? 'asc' : 'desc';
+    saveSortPreference(state.sortKey, state.sortDirection);
     renderSortControls();
     renderJobs();
   });

@@ -67,6 +67,7 @@ const DEFAULT_SOURCES: JobSource[] = [
       title: '.p-jobSummaryBoard__title a',
       link: '.p-jobSummaryBoard__title a',
       price: '.p-jobSummaryBoard__salary',
+      location: '.p-jobSummaryBoard__descriptionList dt.-workplace + dd',
       tags: '.-workplace__list__dev li, .p-jobSummaryBoard__hotTagList li',
       description: '.p-jobSummaryBoard__descriptionList',
     },

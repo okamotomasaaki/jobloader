@@ -87,6 +87,14 @@ export const POST: APIRoute = async ({ request }) => {
               : undefined,
         workStyle:
           typeof rec.workStyle === 'string' && rec.workStyle.trim() ? rec.workStyle.trim() : undefined,
+        location:
+          typeof rec.location === 'string' && rec.location.trim() ? rec.location.trim() : undefined,
+        weeklyDays:
+          typeof rec.weeklyDays === 'string' && rec.weeklyDays.trim()
+            ? rec.weeklyDays.trim()
+            : typeof rec.weekly_days === 'string' && rec.weekly_days.trim()
+              ? rec.weekly_days.trim()
+              : undefined,
         tags: normalizeTags(rec.tags),
         description:
           typeof rec.description === 'string' && rec.description.trim()

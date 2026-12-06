@@ -195,6 +195,209 @@ export function extractPublishedAtFromDetailHtml(html: string): string | undefin
   return undefined;
 }
 
+function normalizeFullWidthDigits(text: string): string {
+  return text.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+function normalizeWeeklyDays(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = cleanText(normalizeFullWidthDigits(raw))
+    .replace(/\s*([〜~～\-–—])\s*/g, '〜')
+    .replace(/週\s+(\d)/g, '週$1')
+    .replace(/(\d)\s*(日|回)/g, '$1$2');
+  if (!cleaned || cleaned.length > 32) return undefined;
+  return cleaned;
+}
+
+function cleanLocationText(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = cleanText(raw)
+    .replace(/^(?:勤務地|最寄駅|最寄り駅|就業場所|勤務場所|エリア)\s*[:：]?\s*/, '')
+    .trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—' || cleaned === 'なし') return undefined;
+  return cleaned.length > 60 ? `${cleaned.slice(0, 60)}…` : cleaned;
+}
+
+const WEEKLY_DAYS_LABEL_RE =
+  /^(?:週出勤回数|週稼働日数|週稼働|稼働日数|出勤日数|出勤回数|出社回数|出社頻度|週の稼働日数)$/;
+const LOCATION_LABEL_RE =
+  /^(?:勤務地|最寄駅|最寄り駅|就業場所|勤務場所|勤務エリア|エリア|所在地)$/;
+const WEEKLY_DAYS_TEXT_RE =
+  /週\s*[1-5０-５](?:\s*[〜~～\-–—]\s*[1-5０-５])?\s*(?:日|回)(?:以上|〜|~|～|程度|可|出社|勤務|稼働)?/;
+
+function extractLabeledFieldFromDom(
+  $: cheerio.CheerioAPI,
+  scope: cheerio.Cheerio<AnyNode>,
+  labelRe: RegExp
+): string | undefined {
+  let matched: string | undefined;
+  scope.find('dt, th').each((_, el) => {
+    if (matched) return;
+    const node = $(el);
+    // 補足説明が入れ子になったラベルも先頭語彙で照合できるよう整形
+    const label = cleanText(node.text());
+    const primaryLabel = label.split(/\s+/)[0] || label;
+    if (!labelRe.test(label) && !labelRe.test(primaryLabel)) return;
+    const valueEl = node.next('dd, td');
+    if (valueEl.length === 0) return;
+    const value = cleanText(valueEl.text());
+    if (value) matched = value;
+  });
+  return matched;
+}
+
+function extractLocationFromHtmlCard(
+  $: cheerio.CheerioAPI,
+  card: cheerio.Cheerio<AnyNode>,
+  locationSelector?: string
+): string | undefined {
+  if (locationSelector) {
+    const val = cleanLocationText(card.find(locationSelector).first().text());
+    if (val) return val;
+  }
+
+  const fromLabel = extractLabeledFieldFromDom($, card, LOCATION_LABEL_RE);
+  if (fromLabel) {
+    const cleaned = cleanLocationText(fromLabel);
+    if (cleaned) return cleaned;
+  }
+
+  const locSelectors = ['[class*="location"]', '[class*="station"]', '[class*="area"]'];
+  for (const sel of locSelectors) {
+    const text = cleanLocationText(card.find(sel).first().text());
+    if (text && text.length <= 45) return text;
+  }
+
+  return undefined;
+}
+
+function extractWeeklyDaysFromHtmlCard(
+  $: cheerio.CheerioAPI,
+  card: cheerio.Cheerio<AnyNode>,
+  weeklyDaysSelector?: string
+): string | undefined {
+  if (weeklyDaysSelector) {
+    const val = normalizeWeeklyDays(card.find(weeklyDaysSelector).first().text());
+    if (val) return val;
+  }
+
+  const fromLabel = extractLabeledFieldFromDom($, card, WEEKLY_DAYS_LABEL_RE);
+  if (fromLabel) {
+    const normalized = normalizeWeeklyDays(fromLabel);
+    if (normalized) return normalized;
+  }
+
+  const text = cleanText(card.text());
+  const match = text.match(WEEKLY_DAYS_TEXT_RE);
+  if (match?.[0]) {
+    return normalizeWeeklyDays(match[0]);
+  }
+
+  return undefined;
+}
+
+function extractLocationFromJsonLdObject(obj: Record<string, unknown>): string | undefined {
+  const jobLoc = obj.jobLocation;
+  const firstLoc = Array.isArray(jobLoc) ? jobLoc[0] : jobLoc;
+  if (!firstLoc || typeof firstLoc !== 'object') return undefined;
+  const locObj = firstLoc as Record<string, unknown>;
+  const addr = locObj.address;
+  if (typeof addr === 'string') return cleanLocationText(addr);
+  if (addr && typeof addr === 'object') {
+    const a = addr as Record<string, unknown>;
+    const parts = [a.addressRegion, a.addressLocality, a.streetAddress]
+      .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+      .map((v) => v.trim());
+    if (parts.length > 0) {
+      return cleanLocationText(parts.join(''));
+    }
+  }
+  return undefined;
+}
+
+function findJobPostingInJsonLd(node: unknown): Record<string, unknown> | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  if (Array.isArray(node)) {
+    for (const entry of node) {
+      const hit = findJobPostingInJsonLd(entry);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  const obj = node as Record<string, unknown>;
+  const typeVal = obj['@type'];
+  const isJob =
+    typeVal === 'JobPosting' ||
+    (Array.isArray(typeVal) && typeVal.includes('JobPosting'));
+  if (isJob) return obj;
+
+  if (obj['@graph']) {
+    const hit = findJobPostingInJsonLd(obj['@graph']);
+    if (hit) return hit;
+  }
+  if (Array.isArray(obj.itemListElement)) {
+    for (const entry of obj.itemListElement) {
+      if (entry && typeof entry === 'object') {
+        const inner = (entry as Record<string, unknown>).item ?? entry;
+        const hit = findJobPostingInJsonLd(inner);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+export interface DetailPageMetadata {
+  publishedAt?: string;
+  weeklyDays?: string;
+  location?: string;
+}
+
+/**
+ * 案件詳細ページのHTMLから登録日・週出勤回数・勤務地を一括抽出する
+ */
+export function extractDetailMetadataFromHtml(html: string): DetailPageMetadata {
+  const $ = cheerio.load(html);
+  const root = $('main').length > 0 ? $('main').first() : $('body');
+
+  // 1. 登録日（publishedAt）
+  const publishedAt = extractPublishedAtFromDetailHtml(html);
+
+  // 2. 週出勤回数・週稼働日数（dt/th ラベル優先）
+  const rawWeekly = extractLabeledFieldFromDom($, root, WEEKLY_DAYS_LABEL_RE);
+  let weeklyDays = normalizeWeeklyDays(rawWeekly);
+  if (!weeklyDays) {
+    const summaryText = cleanText(root.text()).slice(0, 4000);
+    const weeklyMatch = summaryText.match(
+      /(?:週出勤回数|週稼働日数|稼働日数|出勤日数|出社頻度)\s*[:：]?\s*(週\s*[1-5０-５](?:\s*[〜~～\-–—]\s*[1-5０-５])?\s*(?:日|回)(?:以上|〜|~|～)?)/
+    );
+    if (weeklyMatch?.[1]) {
+      weeklyDays = normalizeWeeklyDays(weeklyMatch[1]);
+    }
+  }
+
+  // 3. 勤務地（dt/th ラベル優先 → JSON-LD JobPosting.jobLocation フォールバック）
+  let location = cleanLocationText(extractLabeledFieldFromDom($, root, LOCATION_LABEL_RE));
+  if (!location) {
+    $('script[type="application/ld+json"]').each((_, el) => {
+      if (location) return;
+      const raw = $(el).text().trim();
+      if (!raw) return;
+      try {
+        const jobPosting = findJobPostingInJsonLd(JSON.parse(raw));
+        if (jobPosting) {
+          location = extractLocationFromJsonLdObject(jobPosting);
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  return { publishedAt, weeklyDays, location };
+}
+
 function parseIntLoose(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const num = Number.parseInt(raw.replace(/,/g, ''), 10);
@@ -407,6 +610,7 @@ function parseJsonLd(
         : undefined;
 
     const publishedAt = typeof obj.datePosted === 'string' ? obj.datePosted : undefined;
+    const location = extractLocationFromJsonLdObject(obj);
 
     const tags: string[] = [];
     if (typeof obj.skills === 'string') {
@@ -429,6 +633,7 @@ function parseJsonLd(
       company,
       compensation,
       workStyle: typeof obj.jobLocationType === 'string' ? obj.jobLocationType : undefined,
+      location,
       tags: Array.from(new Set(tags)).slice(0, 10),
       description,
       publishedAt,
@@ -506,6 +711,8 @@ export function parseHtmlPage(
       }
 
       const publishedAt = extractDateFromHtmlCard(card, cfg.date);
+      const location = extractLocationFromHtmlCard($, card, cfg.location);
+      const weeklyDays = extractWeeklyDaysFromHtmlCard($, card, cfg.weeklyDays);
 
       const item: JobItem = {
         id: makeId(source.id, url, title),
@@ -516,6 +723,8 @@ export function parseHtmlPage(
         company,
         compensation: price,
         workStyle: extractWorkStyleFromText(card.text()),
+        location,
+        weeklyDays,
         tags: tags.slice(0, 12),
         description,
         publishedAt,
@@ -582,6 +791,8 @@ export function parseHtmlPage(
       });
 
       const publishedAt = extractDateFromHtmlCard(card);
+      const location = extractLocationFromHtmlCard($, card);
+      const weeklyDays = extractWeeklyDaysFromHtmlCard($, card);
 
       const item: JobItem = {
         id: makeId(source.id, url, title),
@@ -591,6 +802,8 @@ export function parseHtmlPage(
         url,
         compensation: extractPriceFromText(cardText),
         workStyle: extractWorkStyleFromText(cardText),
+        location,
+        weeklyDays,
         tags: tags.slice(0, 10),
         description: description || undefined,
         publishedAt,

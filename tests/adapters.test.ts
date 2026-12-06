@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parseRssFeed } from '../src/lib/adapters/rssAdapter';
 import { parseJsonJobs, parseJsonPage } from '../src/lib/adapters/jsonAdapter';
 import {
+  extractDetailMetadataFromHtml,
   extractPublishedAtFromDetailHtml,
   parseHtmlJobs,
   parseHtmlPage,
@@ -417,4 +418,76 @@ test('HTMLカードおよび詳細ページHTMLから登録日（publishedAt / d
   const parsed = parseHtmlPage(listHtml, customSource, 'https://example.com/works');
   assert.equal(parsed.items.length, 1);
   assert.equal(parsed.items[0].publishedAt, '2026-12-01T00:00:00+09:00');
+});
+
+test('HTML一覧・詳細ページおよびJSONから週出勤回数と勤務地を正しく抽出・正規化する', () => {
+  // Midworks形式の一覧カード（dt.-workplace + dd の勤務地、テキスト内の週稼働）
+  const midworksCardHtml = `
+    <main>
+      <div class="p-jobSummaryBoard">
+        <h2 class="p-jobSummaryBoard__title"><a href="/projects/18999">React フロントエンド開発</a></h2>
+        <p class="p-jobSummaryBoard__salary">60万 〜 95万 円/月</p>
+        <dl class="p-jobSummaryBoard__descriptionList">
+          <div><dt class="-workplace">勤務地</dt><dd>東京都千代田区 / 東京</dd></div>
+          <div><dt>週稼働日数</dt><dd>週４〜５日</dd></div>
+        </dl>
+      </div>
+    </main>`;
+  const mwSource: JobSource = {
+    ...mockSource,
+    selectorConfig: {
+      item: '.p-jobSummaryBoard',
+      title: '.p-jobSummaryBoard__title a',
+      link: '.p-jobSummaryBoard__title a',
+      price: '.p-jobSummaryBoard__salary',
+      location: '.p-jobSummaryBoard__descriptionList dt.-workplace + dd',
+    },
+  };
+  const mwPage = parseHtmlPage(midworksCardHtml, mwSource, 'https://mid-works.com/projects');
+  assert.equal(mwPage.items.length, 1);
+  assert.equal(mwPage.items[0].location, '東京都千代田区 / 東京');
+  assert.equal(mwPage.items[0].weeklyDays, '週4〜5日');
+
+  // 詳細ページHTML（datePosted + 週出勤回数 + 勤務地を一括抽出）
+  const detailHtml = `
+    <html>
+      <head>
+        <script type="application/ld+json">
+          {
+            "@context": "http://schema.org/",
+            "@type": "JobPosting",
+            "title": "React 開発",
+            "datePosted": "2026-12-05T15:55:52Z"
+          }
+        </script>
+      </head>
+      <body>
+        <main>
+          <dl>
+            <dt>週出勤回数</dt><dd>週５日</dd>
+            <dt>勤務地</dt><dd>東京都港区 / 虎ノ門</dd>
+          </dl>
+        </main>
+      </body>
+    </html>`;
+  const meta = extractDetailMetadataFromHtml(detailHtml);
+  assert.equal(meta.publishedAt, '2026-12-05T15:55:52Z');
+  assert.equal(meta.weeklyDays, '週5日');
+  assert.equal(meta.location, '東京都港区 / 虎ノ門');
+
+  // JSON API からの抽出
+  const json = JSON.stringify({
+    works: [
+      {
+        title: 'Next.js フロントエンド',
+        url: '/works/200',
+        location: '東京都渋谷区（渋谷駅）',
+        weekly_days: '週4日',
+      },
+    ],
+  });
+  const jsonItems = parseJsonJobs(json, mockSource);
+  assert.equal(jsonItems.length, 1);
+  assert.equal(jsonItems[0].location, '東京都渋谷区（渋谷駅）');
+  assert.equal(jsonItems[0].weeklyDays, '週4日');
 });

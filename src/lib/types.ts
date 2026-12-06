@@ -17,6 +17,10 @@ export interface HtmlSelectorConfig {
   description?: string;
   /** 登録日・掲載日要素のCSSセレクタ */
   date?: string;
+  /** 勤務地要素のCSSセレクタ */
+  location?: string;
+  /** 週出勤回数・週稼働日数要素のCSSセレクタ */
+  weeklyDays?: string;
 }
 
 export interface JobSource {
@@ -43,6 +47,10 @@ export interface JobItem {
   company?: string;
   compensation?: string;
   workStyle?: string;
+  /** 勤務地・エリア・最寄駅 */
+  location?: string;
+  /** 週出勤回数・週稼働日数（例: 週5日, 週4〜5日） */
+  weeklyDays?: string;
   tags: string[];
   description?: string;
   publishedAt?: string;

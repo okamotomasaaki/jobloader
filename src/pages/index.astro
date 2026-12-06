@@ -27,6 +27,14 @@ import Layout from '@/layouts/Layout.astro';
       </div>
     </header>
 
+    <!-- データ取得エラー通知（失敗時のみ10秒間表示） -->
+    <section
+      id="fetch-error-banner"
+      role="alert"
+      aria-live="assertive"
+      class="hidden mt-5 rounded-2xl border border-rose-500/40 bg-rose-950/60 px-4 py-3.5 text-rose-100 shadow-lg shadow-rose-950/30"
+    ></section>
+
     <!-- サマリー（非表示） -->
     <section hidden class="hidden! mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
