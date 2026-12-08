@@ -2,6 +2,8 @@ import type { JobItem, JobSource, JobsApiResponse, SourceFetchResult, SourceType
 import { formatElapsedDays, type ElapsedTone } from '@/lib/dateElapsed';
 import {
   SORT_OPTIONS,
+  evaluateJobRecommendation,
+  getFullRemoteLevel,
   isFrontendFocused,
   isFullRemote,
   sortJobs,
@@ -489,22 +491,102 @@ function getFilteredItems(): JobItem[] {
   });
 }
 
-function createCompensationBadge(compensation: string): HTMLSpanElement {
+function createRecommendationScoreBadge(item: JobItem, emphasized = false): HTMLSpanElement {
+  const rec = evaluateJobRecommendation(item);
+  const toneCls = rec.isBadJob
+    ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+    : rec.score >= 80
+      ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+      : rec.score >= 60
+        ? 'border-indigo-400/35 bg-indigo-500/15 text-indigo-200'
+        : 'border-slate-700 bg-slate-800/80 text-slate-300';
+
   const badge = el(
     'span',
-    'inline-flex flex-wrap items-baseline rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 text-xs font-semibold text-emerald-300'
+    emphasized
+      ? `inline-flex items-baseline gap-1.5 rounded-xl border px-3 py-1.5 font-semibold whitespace-nowrap ${toneCls}`
+      : `inline-flex items-baseline gap-1 rounded-lg border px-2 py-1 text-xs font-semibold whitespace-nowrap ${toneCls}`
   );
-  // 数字部分のみ4pt大きく表示（0.75rem=9pt に対し +4pt ≒ 1.0833rem、PCのremスケーリングにも連動）
+  badge.appendChild(
+    el('span', emphasized ? 'text-[1.375rem] opacity-85 leading-none' : 'text-[0.6875rem] opacity-80', 'おすすめ')
+  );
+  badge.appendChild(
+    el('span', emphasized ? 'text-[1.5rem] font-bold tabular-nums leading-none' : 'font-bold tabular-nums leading-none', `${rec.score}`)
+  );
+  badge.title = rec.isBadJob
+    ? `おすすめスコア: ${rec.score}点（除外対象: ${rec.badReasons.join(' / ')}）`
+    : `おすすめスコア: ${rec.score}点 / 100点`;
+  return badge;
+}
+
+function createCompensationBadge(compensation: string, emphasized = false): HTMLSpanElement {
+  const badge = el(
+    'span',
+    emphasized
+      ? 'inline-flex flex-wrap items-baseline rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 text-[1.5rem] font-semibold leading-tight text-emerald-300'
+      : 'inline-flex flex-wrap items-baseline rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 text-xs font-semibold text-emerald-300'
+  );
+  // 通常時は数字部分のみ +4pt、強調時はベース・数字ともに 2 倍サイズで表示
+  const numCls = emphasized
+    ? 'text-[2.1666rem] font-bold leading-none'
+    : 'text-[1.0833rem] font-bold leading-none';
   const parts = compensation.split(/([\d,]+(?:\.\d+)?)/g);
   for (const part of parts) {
     if (!part) continue;
     if (/^[\d,]+(?:\.\d+)?$/.test(part)) {
-      badge.appendChild(el('span', 'text-[1.0833rem] font-bold leading-none', part));
+      badge.appendChild(el('span', numCls, part));
     } else {
       badge.appendChild(document.createTextNode(part));
     }
   }
   return badge;
+}
+
+function createPromotedSortBadge(item: JobItem, sortKey: SortKey): HTMLSpanElement | null {
+  switch (sortKey) {
+    case 'source':
+      return el(
+        'span',
+        'inline-flex max-w-full items-center rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3 py-1 text-[1.375rem] font-semibold leading-snug text-indigo-200 break-words',
+        item.sourceName
+      );
+    case 'frontend': {
+      const focused = isFrontendFocused(item);
+      return el(
+        'span',
+        focused
+          ? 'inline-flex items-center rounded-xl border border-violet-500/35 bg-violet-500/15 px-3 py-1 text-[1.375rem] font-semibold leading-snug text-violet-200'
+          : 'inline-flex items-center rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1 text-[1.375rem] font-semibold leading-snug text-slate-400',
+        focused ? 'FE寄り' : '非FE'
+      );
+    }
+    case 'fullRemote': {
+      const level = getFullRemoteLevel(item);
+      const label =
+        level === 3
+          ? '完全フルリモート'
+          : level === 2
+            ? 'リモート可'
+            : level === 0
+              ? '出社・常駐'
+              : 'リモート記載なし';
+      const cls =
+        level === 3
+          ? 'border-teal-500/35 bg-teal-500/15 text-teal-200'
+          : level === 2
+            ? 'border-sky-500/35 bg-sky-500/15 text-sky-200'
+            : level === 0
+              ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+              : 'border-slate-700 bg-slate-800/80 text-slate-400';
+      return el(
+        'span',
+        `inline-flex items-center rounded-xl border px-3 py-1 text-[1.375rem] font-semibold leading-snug ${cls}`,
+        label
+      );
+    }
+    default:
+      return null;
+  }
 }
 
 const DETAIL_CACHE_KEY = 'jobloader_job_details_v2';
@@ -835,19 +917,27 @@ function renderJobs(): void {
     return;
   }
 
-  const filtered = sortJobs(getFilteredItems(), {
+  const baseItems = getFilteredItems();
+  const filtered = sortJobs(baseItems, {
     key: state.sortKey,
     direction: state.sortDirection,
   });
-  const countText = `${filtered.length} 件表示（全 ${state.items.length} 件）`;
+  const excludedCount =
+    state.sortKey === 'recommended' ? Math.max(0, baseItems.length - filtered.length) : 0;
+  const countText =
+    excludedCount > 0
+      ? `${filtered.length} 件表示（除外 ${excludedCount} 件 / 全 ${state.items.length} 件）`
+      : `${filtered.length} 件表示（全 ${state.items.length} 件）`;
   if (countLabel) {
     countLabel.textContent = countText;
   }
   if (visibleCountLabel) {
     visibleCountLabel.textContent =
-      filtered.length === state.items.length
-        ? `${filtered.length} 件`
-        : countText;
+      excludedCount > 0
+        ? `${filtered.length} 件（除外 ${excludedCount} 件）`
+        : filtered.length === state.items.length
+          ? `${filtered.length} 件`
+          : countText;
   }
 
   if (filtered.length === 0) {
@@ -893,11 +983,34 @@ function renderJobs(): void {
 
     const top = el('div');
 
-    // カード最上段: 左に単価・稼働バッジ、右肩に「登録からの経過日数」バッジを常時表示
+    // カード最上段: 登録順以外のソート時は対応項目を2倍サイズで先頭に移動、右肩に経過日数バッジを常時表示
     const headerRow = el('div', 'mb-2.5 flex items-start justify-between gap-2');
     const infoRow = el('div', 'flex min-w-0 flex-1 flex-wrap items-center gap-2');
-    if (item.compensation) {
-      infoRow.appendChild(createCompensationBadge(item.compensation));
+    const isPriceSort = state.sortKey === 'price';
+    const isRecommendedSort = state.sortKey === 'recommended';
+
+    if (isPriceSort) {
+      if (item.compensation) {
+        infoRow.appendChild(createCompensationBadge(item.compensation, true));
+      } else {
+        infoRow.appendChild(
+          el(
+            'span',
+            'inline-flex items-center rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-[1.5rem] font-semibold leading-tight text-slate-400',
+            '金額不明'
+          )
+        );
+      }
+      infoRow.appendChild(createRecommendationScoreBadge(item, false));
+    } else {
+      const promoted = createPromotedSortBadge(item, state.sortKey);
+      if (promoted) {
+        infoRow.appendChild(promoted);
+      }
+      infoRow.appendChild(createRecommendationScoreBadge(item, isRecommendedSort));
+      if (item.compensation) {
+        infoRow.appendChild(createCompensationBadge(item.compensation, false));
+      }
     }
     if (item.workStyle) {
       infoRow.appendChild(
@@ -941,13 +1054,15 @@ function renderJobs(): void {
 
     const metaRow = el('div', 'flex flex-wrap items-center justify-between gap-2 mb-2.5');
     const badgeWrap = el('div', 'flex flex-wrap items-center gap-1.5');
-    badgeWrap.appendChild(
-      el(
-        'span',
-        'inline-flex items-center rounded-md bg-indigo-500/15 border border-indigo-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-indigo-300',
-        item.sourceName
-      )
-    );
+    if (state.sortKey !== 'source') {
+      badgeWrap.appendChild(
+        el(
+          'span',
+          'inline-flex items-center rounded-md bg-indigo-500/15 border border-indigo-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-indigo-300',
+          item.sourceName
+        )
+      );
+    }
     if (item.isManual) {
       badgeWrap.appendChild(
         el(
@@ -957,7 +1072,7 @@ function renderJobs(): void {
         )
       );
     }
-    if (isFrontendFocused(item)) {
+    if (state.sortKey !== 'frontend' && isFrontendFocused(item)) {
       badgeWrap.appendChild(
         el(
           'span',
@@ -966,7 +1081,7 @@ function renderJobs(): void {
         )
       );
     }
-    if (isFullRemote(item)) {
+    if (state.sortKey !== 'fullRemote' && isFullRemote(item)) {
       badgeWrap.appendChild(
         el(
           'span',
@@ -975,8 +1090,10 @@ function renderJobs(): void {
         )
       );
     }
-    metaRow.appendChild(badgeWrap);
-    top.appendChild(metaRow);
+    if (badgeWrap.childElementCount > 0) {
+      metaRow.appendChild(badgeWrap);
+      top.appendChild(metaRow);
+    }
 
     // ストレッチリンク（after:inset-0）によりパネル全体をクリック・中クリック対応にする
     const titleLink = el(

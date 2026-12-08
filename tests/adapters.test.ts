@@ -12,8 +12,10 @@ import { fetchSourceJobs } from '../src/lib/adapters/index';
 import { formatElapsedDays, getElapsedDays, parsePublishedDate } from '../src/lib/dateElapsed';
 import { validateExternalUrl } from '../src/lib/storage';
 import {
+  evaluateJobRecommendation,
   getFrontendScore,
   getFullRemoteLevel,
+  isBadJob,
   parseCompensationYen,
   sortJobs,
 } from '../src/lib/sortJobs';
@@ -490,4 +492,115 @@ test('HTML一覧・詳細ページおよびJSONから週出勤回数と勤務地
   assert.equal(jsonItems.length, 1);
   assert.equal(jsonItems[0].location, '東京都渋谷区（渋谷駅）');
   assert.equal(jsonItems[0].weeklyDays, '週4日');
+});
+
+test('おすすめソートはクソ案件を非表示にし、良質な案件をスコア順に並べる', () => {
+  const now = new Date('2026-12-07T09:00:00+09:00');
+  const jobs: JobItem[] = [
+    {
+      id: 'good-top',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: '【TypeScript/Next.js】自社プロダクト フロントエンド新規開発',
+      url: 'https://example.com/good-top',
+      compensation: '85〜100万円/月',
+      workStyle: '完全フルリモート / フレックス',
+      tags: ['TypeScript', 'React', 'Next.js', 'フルリモート'],
+      description:
+        '自社SaaSプロダクトのフロントエンド新規開発およびデザインシステム・アーキテクチャ設計を担当。React/Next.js/TypeScriptを用いた画面設計から技術選定まで裁量を持って進められます。',
+      publishedAt: '2026-12-05T10:00:00+09:00',
+    },
+    {
+      id: 'good-mid',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: 'React Webアプリ機能開発',
+      url: 'https://example.com/good-mid',
+      compensation: '65〜75万円/月',
+      workStyle: 'リモートOK',
+      tags: ['React', 'JavaScript'],
+      description: '既存サービスのフロントエンド機能開発と画面改修をチームで担当します。',
+      publishedAt: '2026-11-25T10:00:00+09:00',
+    },
+    {
+      id: 'good-migration',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: 'jQueryからReact/TypeScriptへのフロントエンド刷新',
+      url: 'https://example.com/good-migration',
+      compensation: '75〜85万円/月',
+      workStyle: 'フルリモート',
+      tags: ['React', 'TypeScript'],
+      description: 'レガシーなjQueryのみ画面をReactとTypeScriptへリプレイスするモダン化プロジェクトです。',
+      publishedAt: '2026-12-03T10:00:00+09:00',
+    },
+    {
+      id: 'bad-low-price',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: 'Webサイト更新業務',
+      url: 'https://example.com/bad-low',
+      compensation: '35〜45万円/月',
+      workStyle: 'フルリモート',
+      tags: ['HTML', 'CSS'],
+      description: 'コーポレートサイトのテキスト更新やバナー差し替えを行います。',
+      publishedAt: '2026-12-06T10:00:00+09:00',
+    },
+    {
+      id: 'bad-flame',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: '急募・炎上プロジェクトの火消し対応',
+      url: 'https://example.com/bad-flame',
+      compensation: '80万円/月',
+      workStyle: 'リモートOK',
+      tags: ['React'],
+      description: '遅延している炎上案件の深夜対応・休日出勤ありのヘルプ要員を募集します。',
+      publishedAt: '2026-12-06T10:00:00+09:00',
+    },
+    {
+      id: 'bad-onsite',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: 'TypeScript 画面開発（フル出社）',
+      url: 'https://example.com/bad-onsite',
+      compensation: '80万円/月',
+      workStyle: '客先常駐 / フル出社',
+      tags: ['TypeScript'],
+      description: '客先常駐・出社必須で業務システムの開発を行います。',
+      publishedAt: '2026-12-06T10:00:00+09:00',
+    },
+    {
+      id: 'bad-stale',
+      sourceId: 'mw',
+      sourceName: 'Midworks',
+      title: 'Next.js フロントエンド開発',
+      url: 'https://example.com/bad-stale',
+      compensation: '85万円/月',
+      workStyle: 'フルリモート',
+      tags: ['Next.js', 'TypeScript'],
+      description: 'フロントエンド開発を担当していただきます。',
+      publishedAt: '2026-09-01T10:00:00+09:00',
+    },
+  ];
+
+  // クソ案件の判定
+  assert.equal(isBadJob(jobs[0], now), false);
+  assert.equal(isBadJob(jobs[2], now), false); // モダン移行案件はクソ案件扱いしない
+  assert.equal(isBadJob(jobs[3], now), true);
+  assert.equal(isBadJob(jobs[4], now), true);
+  assert.equal(isBadJob(jobs[5], now), true);
+  assert.equal(isBadJob(jobs[6], now), true);
+  assert.ok(evaluateJobRecommendation(jobs[3], now).badReasons.length > 0);
+
+  // おすすめソート時はクソ案件4件が非表示となり、優良案件がスコア順に並ぶ
+  const recommended = sortJobs(jobs, { key: 'recommended', direction: 'desc', now });
+  assert.deepEqual(
+    recommended.map((j) => j.id),
+    ['good-top', 'good-migration', 'good-mid']
+  );
+
+  // 他ソート（金額順など）では全件がそのまま表示される
+  const byPrice = sortJobs(jobs, { key: 'price', direction: 'desc', now });
+  assert.equal(byPrice.length, jobs.length);
 });

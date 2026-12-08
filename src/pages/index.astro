@@ -190,6 +190,13 @@ import Layout from '@/layouts/Layout.astro';
         <div id="sort-buttons" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="ソート条件">
           <button
             type="button"
+            data-sort-key="recommended"
+            class="sort-pill rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white cursor-pointer"
+          >
+            おすすめ
+          </button>
+          <button
+            type="button"
             data-sort-key="price"
             class="sort-pill rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white cursor-pointer"
           >
