@@ -10,6 +10,13 @@ import {
 } from '../src/lib/adapters/htmlAdapter';
 import { fetchSourceJobs } from '../src/lib/adapters/index';
 import { formatElapsedDays, getElapsedDays, parsePublishedDate } from '../src/lib/dateElapsed';
+import {
+  AUTO_REFRESH_INTERVAL_MS,
+  formatAutoRefreshStatus,
+  getNextAutoRefreshAt,
+  getRemainingAutoRefreshMs,
+  shouldTriggerAutoRefresh,
+} from '../src/lib/autoRefresh';
 import { validateExternalUrl } from '../src/lib/storage';
 import {
   evaluateJobRecommendation,
@@ -603,4 +610,28 @@ test('おすすめソートはクソ案件を非表示にし、良質な案件�
   // 他ソート（金額順など）では全件がそのまま表示される
   const byPrice = sortJobs(jobs, { key: 'price', direction: 'desc', now });
   assert.equal(byPrice.length, jobs.length);
+});
+
+test('autoRefresh ユーティリティは6時間間隔の次回時刻計算・期限判定・表示整形を正しく行う', () => {
+  assert.equal(AUTO_REFRESH_INTERVAL_MS, 6 * 60 * 60 * 1000);
+
+  const baseMs = new Date('2026-12-18T06:00:00+09:00').getTime();
+  const nextMs = getNextAutoRefreshAt(baseMs);
+  assert.equal(nextMs, baseMs + 6 * 60 * 60 * 1000);
+
+  // 期限到達前
+  assert.equal(shouldTriggerAutoRefresh(nextMs, baseMs + 359 * 60 * 1000), false);
+  assert.equal(getRemainingAutoRefreshMs(nextMs, baseMs + 359 * 60 * 1000), 60 * 1000);
+
+  // 期限到達・超過後
+  assert.equal(shouldTriggerAutoRefresh(nextMs, nextMs), true);
+  assert.equal(shouldTriggerAutoRefresh(nextMs, nextMs + 5_000), true);
+  assert.equal(getRemainingAutoRefreshMs(nextMs, nextMs + 5_000), 0);
+
+  // null や不正値は発火しない
+  assert.equal(shouldTriggerAutoRefresh(null, nextMs), false);
+
+  // 表示ラベル整形
+  const status = formatAutoRefreshStatus('2026-12-18T06:00:00+09:00', nextMs);
+  assert.match(status, /^最終更新: .+（6時間ごと自動更新・次回 \d{2}:\d{2}）$/);
 });

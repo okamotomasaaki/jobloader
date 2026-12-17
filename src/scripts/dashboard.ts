@@ -1,4 +1,11 @@
 import type { JobItem, JobSource, JobsApiResponse, SourceFetchResult, SourceType } from '@/lib/types';
+import {
+  AUTO_REFRESH_INTERVAL_MS,
+  formatAutoRefreshStatus,
+  getNextAutoRefreshAt,
+  getRemainingAutoRefreshMs,
+  shouldTriggerAutoRefresh,
+} from '@/lib/autoRefresh';
 import { formatElapsedDays, type ElapsedTone } from '@/lib/dateElapsed';
 import {
   SORT_OPTIONS,
@@ -146,6 +153,42 @@ const INFO_TOAST_DURATION_MS = 4_000;
 let toastTimer: number | null = null;
 let fetchErrorTimer: number | null = null;
 let fetchErrorCountdownTimer: number | null = null;
+let autoRefreshTimer: number | null = null;
+let nextAutoRefreshAt: number | null = null;
+
+function clearAutoRefreshTimer(): void {
+  if (autoRefreshTimer !== null) {
+    window.clearTimeout(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+}
+
+function scheduleNextAutoRefresh(baseTimeMs: number = Date.now()): void {
+  clearAutoRefreshTimer();
+  nextAutoRefreshAt = getNextAutoRefreshAt(baseTimeMs, AUTO_REFRESH_INTERVAL_MS);
+  const delayMs = getRemainingAutoRefreshMs(nextAutoRefreshAt, Date.now());
+  autoRefreshTimer = window.setTimeout(() => {
+    autoRefreshTimer = null;
+    void triggerAutoRefreshIfDue();
+  }, delayMs);
+}
+
+function triggerAutoRefreshIfDue(): void {
+  if (state.loading) return;
+  if (shouldTriggerAutoRefresh(nextAutoRefreshAt)) {
+    void loadAll('auto');
+    return;
+  }
+  // スリープ復帰やバックグラウンドスロットリングによるタイマーずれを補正する
+  if (nextAutoRefreshAt !== null) {
+    clearAutoRefreshTimer();
+    const remainingMs = getRemainingAutoRefreshMs(nextAutoRefreshAt, Date.now());
+    autoRefreshTimer = window.setTimeout(() => {
+      autoRefreshTimer = null;
+      void triggerAutoRefreshIfDue();
+    }, remainingMs);
+  }
+}
 
 interface FetchErrorEntry {
   title: string;
@@ -277,8 +320,8 @@ function renderSummary(): void {
   if (blockedEl) {
     blockedEl.textContent = String(state.results.filter((r) => r.status === 'blocked' || r.status === 'error').length);
   }
-  if (updatedEl && state.fetchedAt) {
-    updatedEl.textContent = `最終更新: ${new Date(state.fetchedAt).toLocaleTimeString('ja-JP')}`;
+  if (updatedEl) {
+    updatedEl.textContent = formatAutoRefreshStatus(state.fetchedAt, nextAutoRefreshAt);
   }
 }
 
@@ -1166,8 +1209,21 @@ function renderJobs(): void {
   }
 }
 
-async function loadAll(): Promise<void> {
+function setRefreshButtonBusy(busy: boolean): void {
+  const btn = document.getElementById('btn-refresh') as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.textContent = busy ? '↻ 取得中...' : '↻ 最新データを取得';
+  btn.classList.toggle('opacity-60', busy);
+  btn.classList.toggle('cursor-not-allowed', busy);
+}
+
+async function loadAll(trigger: 'initial' | 'manual' | 'auto' = 'manual'): Promise<void> {
+  if (state.loading) return;
+
   state.loading = true;
+  clearAutoRefreshTimer();
+  setRefreshButtonBusy(true);
   hideFetchErrorBanner();
   renderJobs();
 
@@ -1240,6 +1296,8 @@ async function loadAll(): Promise<void> {
     });
   } finally {
     state.loading = false;
+    setRefreshButtonBusy(false);
+    scheduleNextAutoRefresh(Date.now());
     renderSummary();
     renderSourceSelects();
     renderSourcesList();
@@ -1247,6 +1305,8 @@ async function loadAll(): Promise<void> {
     renderJobs();
     if (fetchErrors.length > 0) {
       showFetchErrorBanner(fetchErrors, ERROR_DISPLAY_DURATION_MS);
+    } else if (trigger === 'auto') {
+      showToast('自動更新（6時間経過）により最新データを再取得しました。');
     }
   }
 }
@@ -1396,7 +1456,22 @@ async function handleDeleteManualJob(id: string): Promise<void> {
 }
 
 function init(): void {
-  document.getElementById('btn-refresh')?.addEventListener('click', () => loadAll());
+  document.getElementById('btn-refresh')?.addEventListener('click', () => {
+    void loadAll('manual');
+  });
+
+  // タブ復帰・ウィンドウフォーカス・オンライン復帰時に6時間経過していれば即時再取得する
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      triggerAutoRefreshIfDue();
+    }
+  });
+  window.addEventListener('focus', () => {
+    triggerAutoRefreshIfDue();
+  });
+  window.addEventListener('online', () => {
+    triggerAutoRefreshIfDue();
+  });
 
   document.getElementById('add-source-form')?.addEventListener('submit', (e) => {
     void handleAddSource(e as SubmitEvent);
@@ -1480,7 +1555,7 @@ function init(): void {
     void handleImportBulkJson(e as SubmitEvent);
   });
 
-  void loadAll();
+  void loadAll('initial');
 }
 
 if (document.readyState === 'loading') {
