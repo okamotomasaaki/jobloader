@@ -17,6 +17,12 @@ import {
   getRemainingAutoRefreshMs,
   shouldTriggerAutoRefresh,
 } from '../src/lib/autoRefresh';
+import {
+  getJobClickKey,
+  isJobClicked,
+  parseClickedJobs,
+  recordClickedJob,
+} from '../src/lib/clickedJobs';
 import { validateExternalUrl } from '../src/lib/storage';
 import {
   evaluateJobRecommendation,
@@ -634,4 +640,30 @@ test('autoRefresh ユーティリティは6時間間隔の次回時刻計算・�
   // 表示ラベル整形
   const status = formatAutoRefreshStatus('2026-12-18T06:00:00+09:00', nextMs);
   assert.match(status, /^最終更新: .+（6時間ごと自動更新・次回 \d{2}:\d{2}）$/);
+});
+
+test('clickedJobs ユーティリティはURL正規化・クリック履歴の保存/上限トリム・判定を正しく行う', () => {
+  // ハッシュの違いを吸収して同一キーとして扱う
+  assert.equal(
+    getJobClickKey('https://example.com/jobs/123#section', 'job-1'),
+    'https://example.com/jobs/123'
+  );
+  assert.equal(getJobClickKey('#', 'job-1'), 'id:job-1');
+  assert.equal(getJobClickKey('javascript:alert(1)', 'job-2'), 'id:job-2');
+
+  // 破損JSONや不正値の安全なパース
+  assert.deepEqual(parseClickedJobs('invalid-json'), {});
+  assert.deepEqual(
+    parseClickedJobs(JSON.stringify({ ok: 1000, badStr: 'x', badNeg: -1, badZero: 0 })),
+    { ok: 1000 }
+  );
+
+  // 記録と上限超過時の古い履歴削除
+  let map: Record<string, number> = {};
+  map = recordClickedJob(map, 'https://example.com/1', 100, 2);
+  map = recordClickedJob(map, 'https://example.com/2', 200, 2);
+  map = recordClickedJob(map, 'https://example.com/3', 300, 2);
+  assert.equal(isJobClicked(map, 'https://example.com/1'), false);
+  assert.equal(isJobClicked(map, 'https://example.com/2'), true);
+  assert.equal(isJobClicked(map, 'https://example.com/3'), true);
 });

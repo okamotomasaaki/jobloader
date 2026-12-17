@@ -6,6 +6,13 @@ import {
   getRemainingAutoRefreshMs,
   shouldTriggerAutoRefresh,
 } from '@/lib/autoRefresh';
+import {
+  CLICKED_JOBS_STORAGE_KEY,
+  getJobClickKey,
+  isJobClicked,
+  parseClickedJobs,
+  recordClickedJob,
+} from '@/lib/clickedJobs';
 import { formatElapsedDays, type ElapsedTone } from '@/lib/dateElapsed';
 import {
   SORT_OPTIONS,
@@ -83,6 +90,65 @@ function saveSortPreference(sortKey: SortKey, sortDirection: SortDirection): voi
     );
   } catch {
     // プライベートモード・容量超過等は無視
+  }
+}
+
+let clickedJobsMem: Record<string, number> | null = null;
+
+function loadClickedJobs(): Record<string, number> {
+  if (clickedJobsMem) return clickedJobsMem;
+  try {
+    clickedJobsMem = parseClickedJobs(window.localStorage.getItem(CLICKED_JOBS_STORAGE_KEY));
+  } catch {
+    clickedJobsMem = {};
+  }
+  return clickedJobsMem;
+}
+
+function saveClickedJobs(map: Record<string, number>): void {
+  clickedJobsMem = map;
+  try {
+    window.localStorage.setItem(CLICKED_JOBS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // プライベートモード・容量超過等は無視
+  }
+}
+
+function applyClickedCardStyle(
+  card: HTMLElement,
+  titleLink: HTMLAnchorElement,
+  detailCta: HTMLSpanElement,
+  visitedBadge: HTMLSpanElement,
+  clicked: boolean
+): void {
+  card.dataset.clicked = clicked ? 'true' : 'false';
+  card.className = clicked
+    ? 'relative group flex flex-col justify-between rounded-2xl border border-purple-500/40 bg-purple-950/35 p-5 shadow-sm transition opacity-80 hover:opacity-100 hover:border-purple-400/60 hover:bg-purple-950/45 cursor-pointer'
+    : 'relative group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-sm transition hover:border-indigo-500/50 hover:bg-slate-900 cursor-pointer';
+  titleLink.className = clicked
+    ? "block text-base font-bold leading-snug text-purple-300 group-hover:text-purple-200 transition line-clamp-2 focus:outline-none focus-visible:text-purple-200 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl"
+    : "block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2 focus:outline-none focus-visible:text-indigo-300 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl";
+  detailCta.className = clicked
+    ? 'text-xs font-medium text-purple-300/90 group-hover:text-purple-200 transition'
+    : 'text-xs font-medium text-indigo-400 group-hover:text-indigo-300 transition';
+  detailCta.textContent = clicked ? 'もう一度見る ↗' : '詳細を見る ↗';
+  visitedBadge.classList.toggle('hidden', !clicked);
+}
+
+function markJobAsClicked(clickKey: string): void {
+  if (!clickKey) return;
+  const next = recordClickedJob(loadClickedJobs(), clickKey, Date.now());
+  saveClickedJobs(next);
+
+  const cards = document.querySelectorAll<HTMLElement>('[data-job-click-key]');
+  for (const card of cards) {
+    if (card.dataset.jobClickKey !== clickKey) continue;
+    const titleLink = card.querySelector<HTMLAnchorElement>('[data-job-title-link]');
+    const detailCta = card.querySelector<HTMLSpanElement>('[data-job-detail-cta]');
+    const visitedBadge = card.querySelector<HTMLSpanElement>('[data-job-visited-badge]');
+    if (titleLink && detailCta && visitedBadge) {
+      applyClickedCardStyle(card, titleLink, detailCta, visitedBadge, true);
+    }
   }
 }
 
@@ -1017,12 +1083,16 @@ function renderJobs(): void {
     );
   }
 
+  const clickedJobsMap = loadClickedJobs();
+
   for (const item of filtered) {
     const href = safeHref(item.url);
-    const card = el(
-      'article',
-      'relative group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-sm transition hover:border-indigo-500/50 hover:bg-slate-900 cursor-pointer'
-    );
+    const clickKey = getJobClickKey(href, item.id);
+    const clicked = isJobClicked(clickedJobsMap, clickKey);
+    const card = el('article');
+    if (clickKey) {
+      card.dataset.jobClickKey = clickKey;
+    }
 
     const top = el('div');
 
@@ -1139,14 +1209,19 @@ function renderJobs(): void {
     }
 
     // ストレッチリンク（after:inset-0）によりパネル全体をクリック・中クリック対応にする
-    const titleLink = el(
-      'a',
-      "block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2 focus:outline-none focus-visible:text-indigo-300 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl",
-      item.title
-    );
+    const titleLink = el('a', undefined, item.title);
+    titleLink.dataset.jobTitleLink = 'true';
     titleLink.href = href;
     titleLink.target = '_blank';
     titleLink.rel = 'noopener noreferrer';
+    titleLink.addEventListener('click', () => {
+      markJobAsClicked(clickKey);
+    });
+    titleLink.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        markJobAsClicked(clickKey);
+      }
+    });
     top.appendChild(titleLink);
 
     if (item.company) {
@@ -1195,14 +1270,20 @@ function renderJobs(): void {
       actionWrap.appendChild(removeBtn);
     }
 
-    actionWrap.appendChild(
-      el(
-        'span',
-        'text-xs font-medium text-indigo-400 group-hover:text-indigo-300 transition',
-        '詳細を見る ↗'
-      )
+    const visitedBadge = el(
+      'span',
+      'inline-flex items-center rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[0.6875rem] font-medium text-purple-200',
+      '閲覧済み'
     );
+    visitedBadge.dataset.jobVisitedBadge = 'true';
+    actionWrap.appendChild(visitedBadge);
+
+    const detailCta = el('span');
+    detailCta.dataset.jobDetailCta = 'true';
+    actionWrap.appendChild(detailCta);
     footer.appendChild(actionWrap);
+
+    applyClickedCardStyle(card, titleLink, detailCta, visitedBadge, clicked);
 
     card.appendChild(footer);
     container.appendChild(card);
@@ -1471,6 +1552,12 @@ function init(): void {
   });
   window.addEventListener('online', () => {
     triggerAutoRefreshIfDue();
+  });
+  window.addEventListener('storage', (e) => {
+    if (e.key === CLICKED_JOBS_STORAGE_KEY) {
+      clickedJobsMem = parseClickedJobs(e.newValue);
+      renderJobs();
+    }
   });
 
   document.getElementById('add-source-form')?.addEventListener('submit', (e) => {
