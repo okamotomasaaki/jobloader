@@ -124,25 +124,12 @@ function saveClickedJobs(map: Record<string, number>): void {
   }
 }
 
-function applyClickedCardStyle(
-  card: HTMLElement,
-  titleLink: HTMLAnchorElement,
-  detailCta: HTMLSpanElement,
-  visitedBadge: HTMLSpanElement,
-  clicked: boolean
-): void {
+function applyClickedCardStyle(card: HTMLElement, clicked: boolean): void {
   card.dataset.clicked = clicked ? 'true' : 'false';
+  // 閲覧済みはバッジを出さず、背景色を変更してカード全体の透明度を 0.6 に落とす
   card.className = clicked
-    ? 'relative group flex flex-col justify-between rounded-2xl border border-purple-500/40 bg-purple-950/35 p-5 shadow-sm transition opacity-80 hover:opacity-100 hover:border-purple-400/60 hover:bg-purple-950/45 cursor-pointer'
+    ? 'relative group flex flex-col justify-between rounded-2xl border border-purple-500/45 bg-purple-950/70 p-5 shadow-sm transition opacity-60 hover:border-purple-400/65 hover:bg-purple-950/85 cursor-pointer'
     : 'relative group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-sm transition hover:border-indigo-500/50 hover:bg-slate-900 cursor-pointer';
-  titleLink.className = clicked
-    ? "block text-base font-bold leading-snug text-purple-300 group-hover:text-purple-200 transition line-clamp-2 focus:outline-none focus-visible:text-purple-200 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl"
-    : "block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2 focus:outline-none focus-visible:text-indigo-300 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl";
-  detailCta.className = clicked
-    ? 'text-xs font-medium text-purple-300/90 group-hover:text-purple-200 transition'
-    : 'text-xs font-medium text-indigo-400 group-hover:text-indigo-300 transition';
-  detailCta.textContent = clicked ? 'もう一度見る ↗' : '詳細を見る ↗';
-  visitedBadge.classList.toggle('hidden', !clicked);
 }
 
 function markJobAsClicked(clickKey: string): void {
@@ -153,12 +140,7 @@ function markJobAsClicked(clickKey: string): void {
   const cards = document.querySelectorAll<HTMLElement>('[data-job-click-key]');
   for (const card of cards) {
     if (card.dataset.jobClickKey !== clickKey) continue;
-    const titleLink = card.querySelector<HTMLAnchorElement>('[data-job-title-link]');
-    const detailCta = card.querySelector<HTMLSpanElement>('[data-job-detail-cta]');
-    const visitedBadge = card.querySelector<HTMLSpanElement>('[data-job-visited-badge]');
-    if (titleLink && detailCta && visitedBadge) {
-      applyClickedCardStyle(card, titleLink, detailCta, visitedBadge, true);
-    }
+    applyClickedCardStyle(card, true);
   }
 }
 
@@ -363,11 +345,10 @@ function showToast(
     toastTimer = null;
   }
   toast.textContent = message;
-  toast.className = `fixed bottom-5 right-5 z-50 max-w-md whitespace-pre-line rounded-xl border px-4 py-3 text-sm font-medium shadow-xl transition-all ${
-    kind === 'error'
+  toast.className = `fixed bottom-5 right-5 z-50 max-w-md whitespace-pre-line rounded-xl border px-4 py-3 text-sm font-medium shadow-xl transition-all ${kind === 'error'
       ? 'border-rose-500/40 bg-rose-950/95 text-rose-200'
       : 'border-indigo-500/40 bg-slate-900/95 text-slate-100'
-  }`;
+    }`;
   toast.classList.remove('hidden');
   const timeout = durationMs ?? (kind === 'error' ? ERROR_DISPLAY_DURATION_MS : INFO_TOAST_DURATION_MS);
   toastTimer = window.setTimeout(() => {
@@ -504,10 +485,9 @@ function renderSourcesList(): void {
 
     const toggleBtn = el(
       'button',
-      `rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-        source.enabled
-          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-          : 'border-slate-700 bg-slate-800 text-slate-400 hover:bg-slate-700'
+      `rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${source.enabled
+        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+        : 'border-slate-700 bg-slate-800 text-slate-400 hover:bg-slate-700'
       }`,
       source.enabled ? '有効' : '無効'
     );
@@ -530,12 +510,11 @@ function renderSourcesList(): void {
     if (result?.message) {
       const msgBox = el(
         'div',
-        `rounded-lg px-3 py-2 text-xs leading-relaxed ${
-          result.status === 'blocked'
-            ? 'bg-amber-950/50 border border-amber-500/25 text-amber-200'
-            : result.status === 'error'
-              ? 'bg-rose-950/50 border border-rose-500/25 text-rose-200'
-              : 'bg-slate-800/70 border border-slate-700 text-slate-300'
+        `rounded-lg px-3 py-2 text-xs leading-relaxed ${result.status === 'blocked'
+          ? 'bg-amber-950/50 border border-amber-500/25 text-amber-200'
+          : result.status === 'error'
+            ? 'bg-rose-950/50 border border-rose-500/25 text-rose-200'
+            : 'bg-slate-800/70 border border-slate-700 text-slate-300'
         }`,
         result.message
       );
@@ -568,10 +547,9 @@ function renderTagChips(): void {
     const active = state.selectedTag === tag;
     const btn = el(
       'button',
-      `rounded-full border px-2.5 py-1 text-xs transition cursor-pointer ${
-        active
-          ? 'border-indigo-400 bg-indigo-500/25 text-indigo-200'
-          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
+      `rounded-full border px-2.5 py-1 text-xs transition cursor-pointer ${active
+        ? 'border-indigo-400 bg-indigo-500/25 text-indigo-200'
+        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
       }`,
       `#${tag} (${count})`
     );
@@ -1223,8 +1201,11 @@ function renderJobs(): void {
     }
 
     // ストレッチリンク（after:inset-0）によりパネル全体をクリック・中クリック対応にする
-    const titleLink = el('a', undefined, item.title);
-    titleLink.dataset.jobTitleLink = 'true';
+    const titleLink = el(
+      'a',
+      "block text-base font-bold leading-snug text-slate-100 group-hover:text-indigo-300 transition line-clamp-2 focus:outline-none focus-visible:text-indigo-300 after:content-[''] after:absolute after:inset-0 after:z-0 after:rounded-2xl",
+      item.title
+    );
     titleLink.href = href;
     titleLink.target = '_blank';
     titleLink.rel = 'noopener noreferrer';
@@ -1284,20 +1265,16 @@ function renderJobs(): void {
       actionWrap.appendChild(removeBtn);
     }
 
-    const visitedBadge = el(
-      'span',
-      'inline-flex items-center rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[0.6875rem] font-medium text-purple-200',
-      '閲覧済み'
+    actionWrap.appendChild(
+      el(
+        'span',
+        'text-xs font-medium text-indigo-400 group-hover:text-indigo-300 transition',
+        '詳細を見る ↗'
+      )
     );
-    visitedBadge.dataset.jobVisitedBadge = 'true';
-    actionWrap.appendChild(visitedBadge);
-
-    const detailCta = el('span');
-    detailCta.dataset.jobDetailCta = 'true';
-    actionWrap.appendChild(detailCta);
     footer.appendChild(actionWrap);
 
-    applyClickedCardStyle(card, titleLink, detailCta, visitedBadge, clicked);
+    applyClickedCardStyle(card, clicked);
 
     card.appendChild(footer);
     container.appendChild(card);
