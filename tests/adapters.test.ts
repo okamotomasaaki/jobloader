@@ -23,6 +23,12 @@ import {
   parseClickedJobs,
   recordClickedJob,
 } from '../src/lib/clickedJobs';
+import {
+  DASHBOARD_CACHE_TTL_MS,
+  isDashboardCacheFresh,
+  parseDashboardCache,
+  serializeDashboardCache,
+} from '../src/lib/dashboardCache';
 import { validateExternalUrl } from '../src/lib/storage';
 import {
   evaluateJobRecommendation,
@@ -637,9 +643,11 @@ test('autoRefresh ユーティリティは6時間間隔の次回時刻計算・�
   // null や不正値は発火しない
   assert.equal(shouldTriggerAutoRefresh(null, nextMs), false);
 
-  // 表示ラベル整形
+  // 表示ラベル整形（通常・キャッシュ表示）
   const status = formatAutoRefreshStatus('2026-12-18T06:00:00+09:00', nextMs);
   assert.match(status, /^最終更新: .+（6時間ごと自動更新・次回 \d{2}:\d{2}）$/);
+  const cachedStatus = formatAutoRefreshStatus('2026-12-18T06:00:00+09:00', nextMs, true);
+  assert.match(cachedStatus, /^最終更新: .+（キャッシュ表示・次回自動更新 \d{2}:\d{2}）$/);
 });
 
 test('clickedJobs ユーティリティはURL正規化・クリック履歴の保存/上限トリム・判定を正しく行う', () => {
@@ -666,4 +674,56 @@ test('clickedJobs ユーティリティはURL正規化・クリック履歴の�
   assert.equal(isJobClicked(map, 'https://example.com/1'), false);
   assert.equal(isJobClicked(map, 'https://example.com/2'), true);
   assert.equal(isJobClicked(map, 'https://example.com/3'), true);
+});
+
+test('dashboardCache ユーティリティは6時間TTL判定と重複排除シリアライズ・復元を正しく行う', () => {
+  assert.equal(DASHBOARD_CACHE_TTL_MS, 6 * 60 * 60 * 1000);
+
+  const cachedAt = new Date('2026-12-18T06:00:00+09:00').getTime();
+  const sampleItem: JobItem = {
+    id: 'job-cache-1',
+    sourceId: mockSource.id,
+    sourceName: mockSource.name,
+    title: 'TypeScript / Astro 開発案件',
+    url: 'https://example.com/works/1',
+    tags: ['TypeScript', 'Astro'],
+  };
+
+  const serialized = serializeDashboardCache({
+    cachedAt,
+    fetchedAt: '2026-12-18T06:00:00+09:00',
+    reportedTotalJobs: 10,
+    sources: [mockSource],
+    results: [
+      {
+        source: mockSource,
+        status: 'ok',
+        items: [sampleItem],
+        totalCount: 10,
+        fetchedAt: '2026-12-18T06:00:00+09:00',
+      },
+    ],
+    items: [sampleItem],
+  });
+
+  // 保存JSONでは results[].items が空配列に圧縮されている
+  const rawParsed = JSON.parse(serialized) as { results: Array<{ items: unknown[] }> };
+  assert.equal(rawParsed.results[0].items.length, 0);
+
+  // 復元時は items から results[].items が再構築される
+  const restored = parseDashboardCache(serialized);
+  assert.ok(restored);
+  assert.equal(restored.items.length, 1);
+  assert.equal(restored.results[0].items.length, 1);
+  assert.equal(restored.results[0].items[0].id, 'job-cache-1');
+  assert.equal(restored.reportedTotalJobs, 10);
+
+  // 6時間未満は有効、6時間以上経過で期限切れ
+  assert.equal(isDashboardCacheFresh(restored, cachedAt + 5 * 60 * 60 * 1000 + 59 * 60 * 1000), true);
+  assert.equal(isDashboardCacheFresh(restored, cachedAt + 6 * 60 * 60 * 1000), false);
+  assert.equal(isDashboardCacheFresh(restored, cachedAt + 7 * 60 * 60 * 1000), false);
+  assert.equal(isDashboardCacheFresh(null, cachedAt), false);
+
+  // 破損JSONは安全に null を返す
+  assert.equal(parseDashboardCache('broken-json'), null);
 });

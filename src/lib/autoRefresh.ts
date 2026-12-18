@@ -39,7 +39,8 @@ export function shouldTriggerAutoRefresh(
  */
 export function formatAutoRefreshStatus(
   fetchedAt: string | null,
-  nextRefreshAt: number | null
+  nextRefreshAt: number | null,
+  fromCache: boolean = false
 ): string {
   const parts: string[] = [];
 
@@ -57,7 +58,9 @@ export function formatAutoRefreshStatus(
         hour: '2-digit',
         minute: '2-digit',
       });
-      parts.push(`6時間ごと自動更新・次回 ${nextTime}`);
+      parts.push(
+        fromCache ? `キャッシュ表示・次回自動更新 ${nextTime}` : `6時間ごと自動更新・次回 ${nextTime}`
+      );
     }
   }
 

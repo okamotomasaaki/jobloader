@@ -13,6 +13,14 @@ import {
   parseClickedJobs,
   recordClickedJob,
 } from '@/lib/clickedJobs';
+import {
+  DASHBOARD_CACHE_STORAGE_KEY,
+  DASHBOARD_CACHE_TTL_MS,
+  isDashboardCacheFresh,
+  parseDashboardCache,
+  serializeDashboardCache,
+  type CachedDashboardSnapshot,
+} from '@/lib/dashboardCache';
 import { formatElapsedDays, type ElapsedTone } from '@/lib/dateElapsed';
 import {
   SORT_OPTIONS,
@@ -37,6 +45,7 @@ interface DashboardState {
   sortKey: SortKey;
   sortDirection: SortDirection;
   fetchedAt: string | null;
+  loadedFromCache: boolean;
 }
 
 const SORT_PREF_KEY = 'jobloader_sort_pref_v1';
@@ -53,6 +62,7 @@ const state: DashboardState = {
   sortKey: 'registered',
   sortDirection: 'desc',
   fetchedAt: null,
+  loadedFromCache: false,
 };
 
 function isValidSortKey(value: unknown): value is SortKey {
@@ -387,7 +397,11 @@ function renderSummary(): void {
     blockedEl.textContent = String(state.results.filter((r) => r.status === 'blocked' || r.status === 'error').length);
   }
   if (updatedEl) {
-    updatedEl.textContent = formatAutoRefreshStatus(state.fetchedAt, nextAutoRefreshAt);
+    updatedEl.textContent = formatAutoRefreshStatus(
+      state.fetchedAt,
+      nextAutoRefreshAt,
+      state.loadedFromCache
+    );
   }
 }
 
@@ -1299,6 +1313,59 @@ function setRefreshButtonBusy(busy: boolean): void {
   btn.classList.toggle('cursor-not-allowed', busy);
 }
 
+function mergeDetailCacheIntoItems(items: JobItem[]): JobItem[] {
+  return items.map((item) => {
+    const cached = getCachedDetail(safeHref(item.url));
+    if (!cached) return item;
+    return {
+      ...item,
+      publishedAt: item.publishedAt ?? (cached.publishedAt ?? undefined),
+      weeklyDays: item.weeklyDays ?? (cached.weeklyDays ?? undefined),
+      location: item.location ?? (cached.location ?? undefined),
+    };
+  });
+}
+
+function readDashboardCache(): CachedDashboardSnapshot | null {
+  try {
+    return parseDashboardCache(window.localStorage.getItem(DASHBOARD_CACHE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeDashboardCache(cachedAt: number): void {
+  try {
+    const serialized = serializeDashboardCache({
+      cachedAt,
+      fetchedAt: state.fetchedAt,
+      reportedTotalJobs: state.reportedTotalJobs,
+      sources: state.sources,
+      results: state.results,
+      items: state.items,
+    });
+    window.localStorage.setItem(DASHBOARD_CACHE_STORAGE_KEY, serialized);
+  } catch {
+    // プライベートモード・容量超過時はキャッシュ保存のみスキップ
+  }
+}
+
+function hydrateFromDashboardCache(cached: CachedDashboardSnapshot): void {
+  state.loading = false;
+  state.sources = cached.sources;
+  state.results = cached.results;
+  state.items = mergeDetailCacheIntoItems(cached.items);
+  state.reportedTotalJobs = cached.reportedTotalJobs;
+  state.fetchedAt = cached.fetchedAt ?? new Date(cached.cachedAt).toISOString();
+  state.loadedFromCache = true;
+  scheduleNextAutoRefresh(cached.cachedAt);
+  renderSummary();
+  renderSourceSelects();
+  renderSourcesList();
+  renderTagChips();
+  renderJobs();
+}
+
 async function loadAll(trigger: 'initial' | 'manual' | 'auto' = 'manual'): Promise<void> {
   if (state.loading) return;
 
@@ -1309,6 +1376,7 @@ async function loadAll(trigger: 'initial' | 'manual' | 'auto' = 'manual'): Promi
   renderJobs();
 
   const fetchErrors: FetchErrorEntry[] = [];
+  let savedCacheAt: number | null = null;
 
   try {
     const [srcRes, jobsRes] = await Promise.all([
@@ -1329,18 +1397,15 @@ async function loadAll(trigger: 'initial' | 'manual' | 'auto' = 'manual'): Promi
     if (jobsRes.ok) {
       const jobsJson = (await jobsRes.json()) as JobsApiResponse;
       state.results = jobsJson.results || [];
-      state.items = (jobsJson.items || []).map((item) => {
-        const cached = getCachedDetail(safeHref(item.url));
-        if (!cached) return item;
-        return {
-          ...item,
-          publishedAt: item.publishedAt ?? (cached.publishedAt ?? undefined),
-          weeklyDays: item.weeklyDays ?? (cached.weeklyDays ?? undefined),
-          location: item.location ?? (cached.location ?? undefined),
-        };
-      });
+      state.items = mergeDetailCacheIntoItems(jobsJson.items || []);
       state.reportedTotalJobs = jobsJson.summary?.reportedTotalJobs ?? state.items.length;
       state.fetchedAt = jobsJson.fetchedAt;
+      state.loadedFromCache = false;
+
+      if (srcRes.ok) {
+        savedCacheAt = Date.now();
+        writeDashboardCache(savedCacheAt);
+      }
 
       for (const result of state.results) {
         if (result.status === 'blocked' || result.status === 'error') {
@@ -1378,7 +1443,7 @@ async function loadAll(trigger: 'initial' | 'manual' | 'auto' = 'manual'): Promi
   } finally {
     state.loading = false;
     setRefreshButtonBusy(false);
-    scheduleNextAutoRefresh(Date.now());
+    scheduleNextAutoRefresh(savedCacheAt ?? Date.now());
     renderSummary();
     renderSourceSelects();
     renderSourcesList();
@@ -1557,6 +1622,11 @@ function init(): void {
     if (e.key === CLICKED_JOBS_STORAGE_KEY) {
       clickedJobsMem = parseClickedJobs(e.newValue);
       renderJobs();
+    } else if (e.key === DASHBOARD_CACHE_STORAGE_KEY && !state.loading) {
+      const updated = parseDashboardCache(e.newValue);
+      if (isDashboardCacheFresh(updated, Date.now(), DASHBOARD_CACHE_TTL_MS)) {
+        hydrateFromDashboardCache(updated!);
+      }
     }
   });
 
@@ -1642,7 +1712,13 @@ function init(): void {
     void handleImportBulkJson(e as SubmitEvent);
   });
 
-  void loadAll('initial');
+  // 6時間未満のキャッシュがあればAPIアクセスを省略して即時表示し、6時間以上経過・未保存時のみ取得する
+  const cachedSnapshot = readDashboardCache();
+  if (isDashboardCacheFresh(cachedSnapshot, Date.now(), DASHBOARD_CACHE_TTL_MS)) {
+    hydrateFromDashboardCache(cachedSnapshot!);
+  } else {
+    void loadAll('initial');
+  }
 }
 
 if (document.readyState === 'loading') {
